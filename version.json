@@ -1,0 +1,9 @@
+{
+  "version": "2.1.0",
+  "build": 210,
+  "released_at": "2026-12-05 21:53",
+  "notes": "Mac ve Windows için Otomatik Güncelleme (Auto-Update) motoru eklendi.",
+  "default_manifest_url": "https://raw.githubusercontent.com/oerium/Clean-My-Oer/main/version.json",
+  "update_zip_url": "https://raw.githubusercontent.com/oerium/Clean-My-Oer/main/update_bundle.zip",
+  "sha256": "fb0636a90e08e065c3154d43f589b8cf3114953a7d82e4418bcbcfba31a1a6fe"
+}
