@@ -1,9 +1,9 @@
 {
-  "version": "2.3.0",
-  "build": 230,
-  "released_at": "2026-12-06 01:10",
-  "notes": "Uygulama adı 'Temizlik Robotu' (Çöpleri Yutar, Hayat Kurtarır 🤖) olarak yenilendi.",
+  "version": "2.3.1",
+  "build": 231,
+  "released_at": "2026-12-06 01:18",
+  "notes": "macOS penceresini fareyle tutup sürükleme ve çift tıklamayla büyütme desteği eklendi.",
   "default_manifest_url": "https://raw.githubusercontent.com/oerium/Clean-My-Oer/main/version.json",
   "update_zip_url": "https://raw.githubusercontent.com/oerium/Clean-My-Oer/main/update_bundle.zip",
-  "sha256": "45087030d77fa8d13693281ab776943aa7252b679a24ca60a010c5e52ec21d80"
+  "sha256": "746a2b639fe884944055d13a7ab726f2a55b403669134130adfec9c3704ff321"
 }
