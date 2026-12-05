@@ -1,9 +1,9 @@
 {
-  "version": "2.2.0",
-  "build": 220,
-  "released_at": "2026-12-05 23:41",
-  "notes": "Oval Mac/Windows uygulama simgesi, Harici Hard Disk tarama ve Google Drive / Bulut Depolama analiz modülü eklendi.",
+  "version": "2.3.0",
+  "build": 230,
+  "released_at": "2026-12-06 01:10",
+  "notes": "Uygulama adı 'Temizlik Robotu' (Çöpleri Yutar, Hayat Kurtarır 🤖) olarak yenilendi.",
   "default_manifest_url": "https://raw.githubusercontent.com/oerium/Clean-My-Oer/main/version.json",
   "update_zip_url": "https://raw.githubusercontent.com/oerium/Clean-My-Oer/main/update_bundle.zip",
-  "sha256": "133950175efd4e0853786bdc56be09b332bdb15c2fe8884b46c5c78a36592b6b"
+  "sha256": "45087030d77fa8d13693281ab776943aa7252b679a24ca60a010c5e52ec21d80"
 }
