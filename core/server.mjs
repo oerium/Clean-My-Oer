@@ -152,7 +152,7 @@ export async function dispatchApi(route, payload = {}, query = {}) {
     case 'GET /api/startup':
       return { items: await platform.listStartupItems() };
     case 'POST /api/startup/toggle':
-      return platform.toggleStartupItem(payload.path, Boolean(payload.enable));
+      return platform.toggleStartupItem(payload.path, Boolean(payload.enable), payload.id || payload.name || null);
     case 'POST /api/maintenance/run':
       return platform.runMaintenanceTask(payload.taskId);
     case 'POST /api/clean':

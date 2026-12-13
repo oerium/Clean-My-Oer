@@ -100,6 +100,38 @@ await runTest('GitHub Actions release.yml macOS için macos-15 ve Windows için 
   assert.equal(yml.includes('runs-on: macos-15'), true, 'macos-15 eksik');
   assert.equal(yml.includes('runs-on: windows-latest'), true, 'windows-latest eksik');
   assert.equal(yml.includes('macos-14'), false, 'Eski macos-14 kullanılmamalı');
+  assert.equal(yml.includes('installerIcon = "assets/AppIcon.ico"'), true, 'NSIS installerIcon eksik');
+  assert.equal(yml.includes('uninstallerIcon = "assets/AppIcon.ico"'), true, 'NSIS uninstallerIcon eksik');
+});
+
+await runTest('Windows adaptörü bozuk PowerShell -Command $args[0] kalıbını kullanmıyor ($env:OER_* zorunlu)', async () => {
+  const win = fs.readFileSync(path.join(ROOT_DIR, 'core/platform/windows.mjs'), 'utf8');
+  assert.equal(/\$args\[0\]/.test(win), false, 'PowerShell -Command içinde $args[0] tespit edildi (Windows üzerinde $null döner!)');
+  assert.equal(win.includes('$env:OER_TARGET_PATH'), true, 'moveToTrash ortam değişkeni ($env:OER_TARGET_PATH) eksik');
+  assert.equal(win.includes('$env:OER_REG_NAME'), true, 'toggleStartupItem ortam değişkeni ($env:OER_REG_NAME) eksik');
+});
+
+await runTest('Windows başlangıç öğesi (toggleStartupItem) ve 6/6 bakım görevi gerçek olarak uygulanmış (stub yok)', async () => {
+  const win = fs.readFileSync(path.join(ROOT_DIR, 'core/platform/windows.mjs'), 'utf8');
+  assert.equal(win.includes('Görev Yöneticisi > Başlangıç'), false, 'toggleStartupItem hala sahte stub döndürüyor');
+  assert.equal(win.includes('DisabledRun'), true, 'Windows duraklatılmış başlangıç kayıt defteri anahtarı eksik');
+  for (const taskId of ['dns', 'quicklook', 'lsregister', 'fontcache', 'clipboard', 'spotlight_status']) {
+    assert.equal(win.includes(`case '${taskId}':`), true, `Windows bakım görevi eksik: ${taskId}`);
+  }
+});
+
+await runTest('Electron penceresi Windows görev çubuğu ikonu ve AppUserModelId ayarlarına sahip', async () => {
+  const mainJs = fs.readFileSync(path.join(ROOT_DIR, 'electron/main.js'), 'utf8');
+  assert.equal(mainJs.includes('AppIcon.ico'), true, 'BrowserWindow icon: AppIcon.ico eksik');
+  assert.equal(mainJs.includes('setAppUserModelId'), true, 'Windows setAppUserModelId eksik');
+});
+
+await runTest('assets/AppIcon.ico geçerli çoklu çözünürlüklü (en az 4 kare: 16/32/48/256) ICO dosyası', async () => {
+  const buf = fs.readFileSync(path.join(ROOT_DIR, 'assets/AppIcon.ico'));
+  assert.equal(buf.readUInt16LE(0), 0, 'ICO reserved alanı 0 olmalı');
+  assert.equal(buf.readUInt16LE(2), 1, 'ICO tipi 1 olmalı');
+  const frameCount = buf.readUInt16LE(4);
+  assert.equal(frameCount >= 4, true, `ICO içinde en az 4 çözünürlük olmalı, bulunan: ${frameCount}`);
 });
 
 console.log('\n=== 2. ÇEKİRDEK GÜVENLİK & KORUMA TESTLERİ ===');
@@ -163,6 +195,49 @@ try {
     assert.equal(sRes.shreddedCount, 1);
     assert.equal(fs.existsSync(f2), false);
   });
+
+  if (process.platform === 'win32') {
+    await runTest('Windows canlı test: Geri Dönüşüm Kutusu (mode: trash) gerçek dosyayı siliyor', async () => {
+      const fTrash = path.join(sandboxDir, 'win_trash_test.tmp');
+      await fsp.writeFile(fTrash, Buffer.alloc(4096, 68));
+      const tRes = await cleanPaths([fTrash], { dryRun: false, mode: 'trash' });
+      assert.equal(tRes.cleanedCount, 1, `Windows Geri Dönüşüm Kutusu temizleyemedi: ${JSON.stringify(tRes.skipped)}`);
+      assert.equal(fs.existsSync(fTrash), false, 'Dosya Geri Dönüşüm Kutusuna taşınmadı');
+    });
+
+    await runTest('Windows canlı test: Sistem istatistikleri, bakım görevleri ve Başlangıç öğesi duraklat/etkinleştir çalışıyor', async () => {
+      const { default: winPlatform } = await import('../core/platform/index.mjs');
+      const stats = await winPlatform.getSystemStats();
+      assert.equal(stats.diskTotal > 0, true, 'Windows disk boyutu okunamadı');
+
+      const maint = await winPlatform.runMaintenanceTask('spotlight_status');
+      assert.equal(maint.ok, true, `Bakım görevi başarısız: ${maint.message}`);
+
+      const { execFile } = await import('node:child_process');
+      const { promisify } = await import('node:util');
+      const execFileAsync = promisify(execFile);
+      const testKey = 'OERTestStartupItem';
+      await execFileAsync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '${testKey}' -Value 'C:\\Windows\\notepad.exe'`,
+      ]);
+      try {
+        const paused = await winPlatform.toggleStartupItem('', false, testKey);
+        assert.equal(paused.ok, true, `Duraklatma başarısız: ${paused.error}`);
+        const listAfterPause = await winPlatform.listStartupItems();
+        const foundPaused = listAfterPause.find((x) => x.id === testKey);
+        assert.equal(Boolean(foundPaused && foundPaused.enabled === false), true, 'Duraklatılan öğe listede görünmedi');
+
+        const resumed = await winPlatform.toggleStartupItem('', true, testKey);
+        assert.equal(resumed.ok, true, `Etkinleştirme başarısız: ${resumed.error}`);
+      } finally {
+        await execFileAsync('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-Command',
+          `Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '${testKey}' -ErrorAction SilentlyContinue; Remove-ItemProperty -Path 'HKCU:\\Software\\OER\\TemizlikRobotu\\DisabledRun' -Name '${testKey}' -ErrorAction SilentlyContinue`,
+        ]);
+      }
+    });
+  }
 
   await runTest('SHA-256 Kopya (Duplicate) dosya ve Alan Merceği (Space Lens) taraması doğru çalışıyor', async () => {
     const dupDir = path.join(sandboxDir, 'dups');

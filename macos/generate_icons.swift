@@ -192,15 +192,30 @@ icnsData.append(contentsOf: withUnsafeBytes(of: totalLen, Array.init))
 icnsData.append(icnsBody)
 try? icnsData.write(to: URL(fileURLWithPath: "\(outDir)/AppIcon.icns"))
 
-if let rep256 = renderIcon(size: 256), let pngData = rep256.representation(using: .png, properties: [:]) {
+let icoSizes = [16, 32, 48, 256]
+var icoFrames: [(Int, Data)] = []
+for sz in icoSizes {
+    if let rep = renderIcon(size: sz), let pngData = rep.representation(using: .png, properties: [:]) {
+        icoFrames.append((sz, pngData))
+    }
+}
+if !icoFrames.isEmpty {
     var ico = Data()
-    ico.append(contentsOf: [0, 0, 1, 0, 1, 0])
-    let len = UInt32(pngData.count)
-    let offset = UInt32(22)
-    ico.append(contentsOf: [0, 0, 0, 0, 1, 0, 32, 0])
-    ico.append(contentsOf: withUnsafeBytes(of: len.littleEndian, Array.init))
-    ico.append(contentsOf: withUnsafeBytes(of: offset.littleEndian, Array.init))
-    ico.append(pngData)
+    let count = UInt16(icoFrames.count)
+    ico.append(contentsOf: [0, 0, 1, 0])
+    ico.append(contentsOf: withUnsafeBytes(of: count.littleEndian, Array.init))
+    var offset = UInt32(6 + icoFrames.count * 16)
+    for (sz, pngData) in icoFrames {
+        let dim: UInt8 = sz >= 256 ? 0 : UInt8(sz)
+        let len = UInt32(pngData.count)
+        ico.append(contentsOf: [dim, dim, 0, 0, 1, 0, 32, 0])
+        ico.append(contentsOf: withUnsafeBytes(of: len.littleEndian, Array.init))
+        ico.append(contentsOf: withUnsafeBytes(of: offset.littleEndian, Array.init))
+        offset += len
+    }
+    for (_, pngData) in icoFrames {
+        ico.append(pngData)
+    }
     try? ico.write(to: URL(fileURLWithPath: "\(outDir)/AppIcon.ico"))
 }
 

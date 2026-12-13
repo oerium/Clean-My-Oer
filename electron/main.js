@@ -18,12 +18,14 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 let mainWindow = null;
 
 function createWindow() {
+  const iconFile = process.platform === 'win32' ? 'AppIcon.ico' : 'icon_1024.png';
   mainWindow = new BrowserWindow({
     width: 1220,
     height: 780,
     minWidth: 920,
     minHeight: 620,
     title: 'OER Temizlik Robotu',
+    icon: path.join(ROOT_DIR, 'assets', iconFile),
     backgroundColor: '#0B1117',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     autoHideMenuBar: true,
@@ -88,6 +90,9 @@ ipcMain.handle('oer:open-external', async (_event, url) => {
 });
 
 app.whenReady().then(() => {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.oer.temizlikrobotu');
+  }
   writeLog('INFO', 'OER Temizlik Robotu Electron başlatıldı', { version: app.getVersion(), platform: process.platform });
   createWindow();
 

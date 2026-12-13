@@ -92,6 +92,9 @@ jobs:
                 createDesktopShortcut = $true
                 createStartMenuShortcut = $true
                 shortcutName = "OER Temizlik Robotu"
+                installerIcon = "assets/AppIcon.ico"
+                uninstallerIcon = "assets/AppIcon.ico"
+                installerHeaderIcon = "assets/AppIcon.ico"
                 artifactName = "Clean-My-OER-Setup-$ver." + '${ext}'
               }
               portable = @{

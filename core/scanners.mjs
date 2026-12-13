@@ -267,52 +267,65 @@ export async function scanSecurity() {
 /** Kurulu uygulamalar ve ilişkili kalıntı klasörleri (Pearcleaner / AppCleaner ilhamlı). */
 export async function scanApps() {
   const targets = platform.getScanTargets();
-  const appsDir = targets.appsDir;
+  const appDirs = process.platform === 'win32'
+    ? [
+        targets.appsDir,
+        path.join(process.env.ProgramFiles || 'C:\\Program Files'),
+        path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'),
+      ].filter((d) => d && fs.existsSync(d))
+    : [targets.appsDir].filter((d) => d && fs.existsSync(d));
+
   const apps = [];
+  const seenNames = new Set();
 
-  if (!fs.existsSync(appsDir)) return { apps: [], totalBytes: 0 };
+  for (const appsDir of appDirs) {
+    try {
+      const entries = await fsp.readdir(appsDir, { withFileTypes: true });
+      for (const e of entries.slice(0, 120)) {
+        if (process.platform === 'darwin' && !e.name.endsWith('.app')) continue;
+        if (process.platform === 'win32' && !e.isDirectory()) continue;
+        const appPath = path.join(appsDir, e.name);
+        const baseName = e.name.replace(/\.app$/i, '');
+        const key = baseName.toLowerCase();
+        if (seenNames.has(key)) continue;
+        seenNames.add(key);
 
-  try {
-    const entries = await fsp.readdir(appsDir, { withFileTypes: true });
-    for (const e of entries.slice(0, 120)) {
-      if (process.platform === 'darwin' && !e.name.endsWith('.app')) continue;
-      const appPath = path.join(appsDir, e.name);
-      const baseName = e.name.replace(/\.app$/i, '');
-      const m = await measurePath(appPath, { maxDepth: 2, maxEntries: 400 });
+        const m = await measurePath(appPath, { maxDepth: 2, maxEntries: 400 });
 
-      // İlişkili kalıntı klasörlerini bul (Application Support / Caches / Preferences)
-      const leftovers = [];
-      const needle = baseName.toLowerCase().replace(/\s+/g, '');
-      if (needle.length >= 3) {
-        for (const supDir of targets.appSupportDirs || []) {
-          if (!fs.existsSync(supDir)) continue;
-          try {
-            const supEntries = await fsp.readdir(supDir);
-            for (const se of supEntries) {
-              const norm = se.toLowerCase().replace(/[\s._-]+/g, '');
-              if (norm.includes(needle) && !se.startsWith('com.apple.')) {
-                const lPath = path.join(supDir, se);
-                const lm = await measurePath(lPath, { maxDepth: 2, maxEntries: 200 });
-                leftovers.push({ name: se, path: lPath, bytes: lm.bytes });
+        // İlişkili kalıntı klasörlerini bul (Application Support / Caches / Preferences / AppData)
+        const leftovers = [];
+        const needle = baseName.toLowerCase().replace(/\s+/g, '');
+        if (needle.length >= 3) {
+          for (const supDir of targets.appSupportDirs || []) {
+            if (!fs.existsSync(supDir)) continue;
+            try {
+              const supEntries = await fsp.readdir(supDir);
+              for (const se of supEntries) {
+                const norm = se.toLowerCase().replace(/[\s._-]+/g, '');
+                if (norm.includes(needle) && !se.startsWith('com.apple.')) {
+                  const lPath = path.join(supDir, se);
+                  const lm = await measurePath(lPath, { maxDepth: 2, maxEntries: 200 });
+                  leftovers.push({ name: se, path: lPath, bytes: lm.bytes });
+                }
               }
+            } catch {
+              // Erişim yok
             }
-          } catch {
-            // Erişim yok
           }
         }
-      }
 
-      const leftoverBytes = leftovers.reduce((acc, x) => acc + x.bytes, 0);
-      apps.push({
-        name: baseName,
-        path: appPath,
-        bytes: m.bytes,
-        leftoverBytes,
-        leftovers: leftovers.slice(0, 12),
-      });
+        const leftoverBytes = leftovers.reduce((acc, x) => acc + x.bytes, 0);
+        apps.push({
+          name: baseName,
+          path: appPath,
+          bytes: m.bytes,
+          leftoverBytes,
+          leftovers: leftovers.slice(0, 12),
+        });
+      }
+    } catch {
+      // Uygulamalar okunamadı
     }
-  } catch {
-    // Uygulamalar okunamadı
   }
 
   apps.sort((a, b) => (b.bytes + b.leftoverBytes) - (a.bytes + a.leftoverBytes));

@@ -265,11 +265,16 @@ async function loadSmartCare() {
         items: data.safeCandidatePaths,
         onConfirm: async () => {
           const res = await api('POST /api/clean', { paths: data.safeCandidatePaths.map((x) => x.path) });
-          showToast(
-            res.dryRun
-              ? `Simülasyon: ${res.cleanedCount} öğe (${formatBytes(res.freedBytes)}) temizlenebilirdi.`
-              : `${res.cleanedCount} öğe temizlendi (${formatBytes(res.freedBytes)} açıldı).`
-          );
+          if (!res.dryRun && res.cleanedCount === 0 && res.skippedCount > 0) {
+            showToast(`Temizlenemedi (${res.skippedCount} atlandı): ${res.skipped?.[0]?.reason || 'Dosya kullanımda'}`, 'warn');
+          } else {
+            const skipNote = res.skippedCount > 0 ? ` (${res.skippedCount} kilitli öğe atlandı)` : '';
+            showToast(
+              res.dryRun
+                ? `Simülasyon: ${res.cleanedCount} öğe (${formatBytes(res.freedBytes)}) temizlenebilirdi.`
+                : `${res.cleanedCount} öğe temizlendi (${formatBytes(res.freedBytes)} açıldı)${skipNote}.`
+            );
+          }
           await loadSmartCare();
         },
       });
@@ -331,9 +336,14 @@ async function loadCategoryView(category, title, desc) {
         items: checked,
         onConfirm: async () => {
           const res = await api('POST /api/clean', { paths: checked.map((c) => c.path) });
-          showToast(res.dryRun
-            ? `Simülasyon: ${res.cleanedCount} öğe (${formatBytes(res.freedBytes)})`
-            : `${res.cleanedCount} öğe temizlendi (${formatBytes(res.freedBytes)}).`);
+          if (!res.dryRun && res.cleanedCount === 0 && res.skippedCount > 0) {
+            showToast(`Temizlenemedi (${res.skippedCount} atlandı): ${res.skipped?.[0]?.reason || 'Dosya kullanımda'}`, 'warn');
+          } else {
+            const skipNote = res.skippedCount > 0 ? ` (${res.skippedCount} kilitli öğe atlandı)` : '';
+            showToast(res.dryRun
+              ? `Simülasyon: ${res.cleanedCount} öğe (${formatBytes(res.freedBytes)})`
+              : `${res.cleanedCount} öğe temizlendi (${formatBytes(res.freedBytes)})${skipNote}.`);
+          }
           await loadCategoryView(category, title, desc);
         },
       });
@@ -506,10 +516,10 @@ async function loadStartup() {
           : items.map((it) => `
               <div class="item-row">
                 <div style="min-width:0;">
-                  <div class="item-name">${escapeHtml(it.name)}</div>
+                  <div class="item-name">${escapeHtml(it.name)} <span class="pill" style="color:${it.enabled ? 'var(--accent)' : 'var(--muted)'};">${it.enabled ? '● Aktif' : '○ Duraklatıldı'}</span></div>
                   <div class="item-path">${escapeHtml(it.path)}</div>
                 </div>
-                <button class="btn btn-sm startup-toggle" data-path="${escapeHtml(it.path)}" data-next="${it.enabled ? '0' : '1'}">
+                <button class="btn btn-sm startup-toggle" data-id="${escapeHtml(it.id || it.name)}" data-path="${escapeHtml(it.path)}" data-next="${it.enabled ? '0' : '1'}">
                   ${it.enabled ? 'Duraklat' : 'Etkinleştir'}
                 </button>
               </div>
@@ -519,6 +529,7 @@ async function loadStartup() {
     root.querySelectorAll('.startup-toggle').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const res = await api('POST /api/startup/toggle', {
+          id: btn.dataset.id,
           path: btn.dataset.path,
           enable: btn.dataset.next === '1',
         });

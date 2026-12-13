@@ -47,7 +47,43 @@ function isSafeCacheOrLogDescendant(absPath) {
   });
 }
 
-/** Tek bir dosya veya alt klasörü siler (Çöp Kutusu veya kalıcı; güvenli önbelleklerde TCC yedeğiyle). */
+/** Kilitli (EBUSY/EPERM) tek bir dosya yüzünden tüm önbellek klasörünün iptal olmasını önler. */
+async function bestEffortRemoveSafeCache(targetPath) {
+  let removedAny = false;
+  try {
+    const st = await fsp.lstat(targetPath);
+    if (!st.isDirectory() || st.isSymbolicLink()) {
+      await fsp.rm(targetPath, { force: true });
+      return true;
+    }
+    const entries = await fsp.readdir(targetPath, { withFileTypes: true });
+    for (const e of entries) {
+      const child = path.join(targetPath, e.name);
+      try {
+        if (e.isDirectory() && !e.isSymbolicLink()) {
+          const sub = await bestEffortRemoveSafeCache(child);
+          if (sub) removedAny = true;
+        } else {
+          await fsp.rm(child, { force: true });
+          removedAny = true;
+        }
+      } catch {
+        // Windows/macOS üzerinde o an başka bir uygulama tarafından kilitli dosya atlanır
+      }
+    }
+    try {
+      await fsp.rmdir(targetPath);
+      removedAny = true;
+    } catch {
+      // Kilitli alt dosya kaldıysa klasör bırakılır
+    }
+  } catch {
+    // Erişim yok
+  }
+  return removedAny;
+}
+
+/** Tek bir dosya veya alt klasörü siler (Çöp Kutusu veya kalıcı; güvenli önbelleklerde kilit/TCC yedeğiyle). */
 async function deleteSingleItem(abs, { mode, allowCacheDirectFallback }) {
   if (mode === 'trash') {
     const tr = await platform.moveToTrash(abs);
@@ -55,12 +91,26 @@ async function deleteSingleItem(abs, { mode, allowCacheDirectFallback }) {
     if (!allowCacheDirectFallback) {
       return { ok: false, error: tr.error || 'Çöp kutusuna taşınamadı' };
     }
-    // Önbellek/log alt öğesi macOS TCC / Finder engeline takıldıysa doğrudan silme yedeği
-    await fsp.rm(abs, { recursive: true, force: true });
-    return { ok: true, method: 'cache-direct-fallback' };
+    // Önbellek/log alt öğesi macOS TCC veya Windows kilitli dosya engeline takıldıysa güvenli doğrudan silme yedeği
+    try {
+      await fsp.rm(abs, { recursive: true, force: true });
+      return { ok: true, method: 'cache-direct-fallback' };
+    } catch {
+      const partial = await bestEffortRemoveSafeCache(abs);
+      if (partial) return { ok: true, method: 'cache-partial-fallback' };
+      return { ok: false, error: 'Dosya başka bir uygulama tarafından kullanılıyor' };
+    }
   }
-  await fsp.rm(abs, { recursive: true, force: true });
-  return { ok: true, method: 'permanent' };
+  try {
+    await fsp.rm(abs, { recursive: true, force: true });
+    return { ok: true, method: 'permanent' };
+  } catch (err) {
+    if (allowCacheDirectFallback) {
+      const partial = await bestEffortRemoveSafeCache(abs);
+      if (partial) return { ok: true, method: 'permanent-partial' };
+    }
+    return { ok: false, error: err.message };
+  }
 }
 
 /** Seçilen yolları güvenli biçimde siler (veya Dry-Run simülasyonu yapar). */

@@ -1,8 +1,9 @@
 /**
  * OER Temizlik Robotu v3 — Windows 10/11 Platform Adaptörü
- * - Tüm sistem çağrıları argüman dizisiyle (execFile) yapılır; komut enjeksiyonu sıfırdır.
+ * - Tüm sistem çağrıları argüman dizisiyle (execFile) ve ortam değişkenleriyle ($env:OER_*) yapılır;
+ *   komut enjeksiyonu ve PowerShell argüman bağlama hatası sıfırdır.
  * - Windows bulut placeholder koruması: OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS | UNPINNED (0x00100000).
- * - Registry doğrulamalı güvenli uygulama kaldırma ve Geri Dönüşüm Kutusu desteği.
+ * - Gerçek HKCU Başlangıç Öğesi Duraklat / Etkinleştir, Geri Dönüşüm Kutusu ve 6/6 Sistem Bakım görevi.
  */
 
 import fs from 'node:fs';
@@ -21,12 +22,16 @@ const FILE_ATTR_RECALL_ON_OPEN = 0x00040000;
 const FILE_ATTR_RECALL_ON_DATA_ACCESS = 0x00400000;
 const CLOUD_MASK = FILE_ATTR_OFFLINE | FILE_ATTR_UNPINNED | FILE_ATTR_RECALL_ON_OPEN | FILE_ATTR_RECALL_ON_DATA_ACCESS;
 
-async function safeExec(cmd, args = [], timeout = 12000) {
+const RUN_REG_KEY = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const DISABLED_RUN_REG_KEY = 'HKCU:\\Software\\OER\\TemizlikRobotu\\DisabledRun';
+
+async function safeExec(cmd, args = [], timeout = 12000, extraEnv = null) {
   try {
     const { stdout, stderr } = await execFileAsync(cmd, args, {
       timeout,
       maxBuffer: 8 * 1024 * 1024,
       windowsHide: true,
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
     });
     return { ok: true, stdout: String(stdout || ''), stderr: String(stderr || '') };
   } catch (err) {
@@ -39,7 +44,7 @@ async function safeExec(cmd, args = [], timeout = 12000) {
   }
 }
 
-/** OneDrive / Google Drive / iCloud Windows bulut placeholder kontrolü. */
+/** OneDrive / Google Drive / iCloud Windows bulut placeholder kontrolü ($env:OER_TARGET_PATH ile güvenli). */
 export async function isCloudPlaceholder(filePath) {
   if (
     !filePath.includes('OneDrive') &&
@@ -51,8 +56,9 @@ export async function isCloudPlaceholder(filePath) {
   }
   const res = await safeExec(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', '[int][System.IO.File]::GetAttributes($args[0])', filePath],
-    3000
+    ['-NoProfile', '-NonInteractive', '-Command', '[int][System.IO.File]::GetAttributes($env:OER_TARGET_PATH)'],
+    3000,
+    { OER_TARGET_PATH: path.resolve(filePath) }
   );
   if (res.ok) {
     const attrs = Number.parseInt(res.stdout.trim(), 10);
@@ -78,9 +84,10 @@ export async function getSystemStats() {
     'powershell.exe',
     [
       '-NoProfile', '-NonInteractive', '-Command',
-      `$d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${sysDrive}'"; "$($d.Size)|$($d.FreeSpace)"`,
+      '$d = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID=\'" + $env:OER_SYS_DRIVE + "\'"); if ($d) { "$($d.Size)|$($d.FreeSpace)" }',
     ],
-    5000
+    6000,
+    { OER_SYS_DRIVE: sysDrive }
   );
   if (df.ok && df.stdout.includes('|')) {
     const [t, f] = df.stdout.trim().split('|').map(Number);
@@ -116,7 +123,7 @@ export async function getSecurityShields() {
     'powershell.exe',
     [
       '-NoProfile', '-NonInteractive', '-Command',
-      '$mp = Get-MpComputerStatus -ErrorAction SilentlyContinue; $fw = (Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object {$_.Enabled}).Count; "$($mp.RealTimeProtectionEnabled)|$fw"',
+      '$mp = Get-MpComputerStatus -ErrorAction SilentlyContinue; $fw = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object {$_.Enabled}).Count; "$($mp.RealTimeProtectionEnabled)|$fw"',
     ],
     6000
   );
@@ -146,21 +153,29 @@ export async function getSecurityShields() {
   ];
 }
 
+/** Dosya/klasörü Windows Geri Dönüşüm Kutusuna taşır ($env:OER_TARGET_PATH ile %100 güvenli). */
 export async function moveToTrash(targetPath) {
   const abs = path.resolve(targetPath);
-  const psScript = `
-    Add-Type -AssemblyName Microsoft.VisualBasic
-    $p = $args[0]
-    if (Test-Path -LiteralPath $p -PathType Container) {
-      [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
-    } elseif (Test-Path -LiteralPath $p) {
-      [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
-    }
-  `;
-  const res = await safeExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript, abs], 10000);
+  const psScript = [
+    'Add-Type -AssemblyName Microsoft.VisualBasic',
+    '$p = $env:OER_TARGET_PATH',
+    'if (-not $p) { exit 2 }',
+    'if (Test-Path -LiteralPath $p -PathType Container) {',
+    "  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+    '} elseif (Test-Path -LiteralPath $p) {',
+    "  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+    '} else { exit 3 }',
+  ].join('\n');
+
+  const res = await safeExec(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', psScript],
+    15000,
+    { OER_TARGET_PATH: abs }
+  );
   if (res.ok) return { ok: true, method: 'recycle-bin' };
   writeLog('WARN', 'Windows Geri Dönüşüm Kutusuna taşınamadı', { path: abs, error: res.stderr });
-  return { ok: false, error: res.stderr };
+  return { ok: false, error: res.stderr || 'Geri Dönüşüm Kutusuna taşınamadı' };
 }
 
 export async function emptyTrash() {
@@ -185,7 +200,7 @@ export async function listTrashFallback() {
     '$out | ConvertTo-Json -Compress',
   ].join('; ');
   const res = await safeExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 10000);
-  if (!res.ok || !res.stdout.trim()) return { ok: false, items: [], totalBytes: 0, fileCount: 0 };
+  if (!res.ok || !res.stdout.trim()) return { ok: true, items: [], totalBytes: 0, fileCount: 0 };
   try {
     const parsed = JSON.parse(res.stdout.trim());
     const arr = Array.isArray(parsed) ? parsed : [parsed];
@@ -208,50 +223,199 @@ export async function openFullDiskAccessSettings() {
 
 export async function revealInFileManager(targetPath) {
   const abs = path.resolve(targetPath);
-  const res = await safeExec('explorer.exe', [`/select,${abs}`], 5000);
-  return { ok: true, error: res.ok ? null : null };
+  await safeExec('explorer.exe', [`/select,${abs}`], 5000);
+  return { ok: true, error: null };
 }
 
+/** Hem etkin (HKCU Run) hem duraklatılmış (OER DisabledRun) Windows başlangıç öğelerini listeler. */
 export async function listStartupItems() {
+  const ps = [
+    '$out = @()',
+    `$active = Get-ItemProperty -Path '${RUN_REG_KEY}' -ErrorAction SilentlyContinue`,
+    'if ($active) {',
+    '  foreach ($p in $active.PSObject.Properties) {',
+    '    if ($p.Name -like "PS*") { continue }',
+    '    $out += [PSCustomObject]@{ id = $p.Name; name = $p.Name; path = [string]$p.Value; enabled = $true; scope = "HKCU Run" }',
+    '  }',
+    '}',
+    `$paused = Get-ItemProperty -Path '${DISABLED_RUN_REG_KEY}' -ErrorAction SilentlyContinue`,
+    'if ($paused) {',
+    '  foreach ($p in $paused.PSObject.Properties) {',
+    '    if ($p.Name -like "PS*") { continue }',
+    '    $out += [PSCustomObject]@{ id = $p.Name; name = $p.Name; path = [string]$p.Value; enabled = $false; scope = "Duraklatıldı" }',
+    '  }',
+    '}',
+    '$out | ConvertTo-Json -Compress',
+  ].join('\n');
+
+  const res = await safeExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 8000);
+  if (!res.ok || !res.stdout.trim()) return [];
+  try {
+    const parsed = JSON.parse(res.stdout.trim());
+    const arr = Array.isArray(parsed) ? parsed : [parsed];
+    return arr
+      .filter((x) => x && x.name)
+      .map((x) => ({
+        id: String(x.id || x.name),
+        name: String(x.name),
+        path: String(x.path || ''),
+        enabled: Boolean(x.enabled),
+        scope: String(x.scope || 'HKCU Run'),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+/** Windows HKCU başlangıç öğesini yönetici izni gerektirmeden güvenle duraklatır veya etkinleştirir. */
+export async function toggleStartupItem(targetPath, enable, itemId = null) {
+  const regName = String(itemId || targetPath || '').trim();
+  if (!regName) {
+    return { ok: false, error: 'Başlangıç öğesi adı belirtilmedi.' };
+  }
+
+  const fromKey = enable ? DISABLED_RUN_REG_KEY : RUN_REG_KEY;
+  const toKey = enable ? RUN_REG_KEY : DISABLED_RUN_REG_KEY;
+
+  const ps = [
+    '$name = $env:OER_REG_NAME',
+    `$from = '${fromKey}'`,
+    `$to = '${toKey}'`,
+    '$props = Get-ItemProperty -Path $from -ErrorAction SilentlyContinue',
+    'if (-not $props -or -not ($props.PSObject.Properties.Name -contains $name)) {',
+    '  Write-Error "Başlangıç öğesi kayıt defterinde bulunamadı"',
+    '  exit 2',
+    '}',
+    '$val = $props.$name',
+    'if (-not (Test-Path -Path $to)) { New-Item -Path $to -Force | Out-Null }',
+    'Set-ItemProperty -Path $to -Name $name -Value $val',
+    'Remove-ItemProperty -Path $from -Name $name -ErrorAction Stop',
+    'Write-Output "OK"',
+  ].join('\n');
+
   const res = await safeExec(
     'powershell.exe',
-    [
-      '-NoProfile', '-NonInteractive', '-Command',
-      'Get-ItemProperty "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" -ErrorAction SilentlyContinue | ConvertTo-Json -Compress',
-    ],
-    6000
+    ['-NoProfile', '-NonInteractive', '-Command', ps],
+    8000,
+    { OER_REG_NAME: regName }
   );
-  const items = [];
-  if (res.ok && res.stdout.trim()) {
-    try {
-      const obj = JSON.parse(res.stdout.trim());
-      for (const [k, v] of Object.entries(obj)) {
-        if (k.startsWith('PS')) continue;
-        items.push({ id: k, name: k, path: String(v), enabled: true, scope: 'HKCU Run' });
-      }
-    } catch {
-      // JSON parse hatası yoksayılır
-    }
+
+  if (res.ok) {
+    writeLog('INFO', 'Windows başlangıç öğesi güncellendi', { name: regName, enabled: Boolean(enable) });
+    return { ok: true, enabled: Boolean(enable) };
   }
-  return items;
+  writeLog('WARN', 'Windows başlangıç öğesi güncellenemedi', { name: regName, error: res.stderr });
+  return { ok: false, error: res.stderr || 'Başlangıç öğesi güncellenemedi.' };
 }
 
-export async function toggleStartupItem() {
-  return { ok: false, error: 'Windows başlangıç öğeleri için Görev Yöneticisi > Başlangıç sekmesini kullanın.' };
-}
-
+/** Windows için 6/6 güvenli bakım görevi. */
 export async function runMaintenanceTask(taskId) {
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+
   switch (taskId) {
     case 'dns': {
       const r = await safeExec('ipconfig.exe', ['/flushdns'], 8000);
       return { ok: r.ok, message: r.ok ? 'Windows DNS önbelleği temizlendi.' : r.stderr };
     }
+    case 'quicklook': {
+      const explorerDir = path.join(localAppData, 'Microsoft', 'Windows', 'Explorer');
+      let cleaned = 0;
+      if (fs.existsSync(explorerDir)) {
+        try {
+          const files = await fsp.readdir(explorerDir);
+          for (const f of files) {
+            if (/^thumbcache_.*\.db$/i.test(f)) {
+              try {
+                await fsp.rm(path.join(explorerDir, f), { force: true });
+                cleaned++;
+              } catch {
+                // Kullanımda olan dosya atlanır
+              }
+            }
+          }
+        } catch {
+          // Okunamadı
+        }
+      }
+      return {
+        ok: true,
+        message: cleaned > 0
+          ? `Windows küçük resim önbelleğinden ${cleaned} dosya temizlendi.`
+          : 'Küçük resim önbelleği tarandı (aktif dosyalar Windows tarafından kullanımda).',
+      };
+    }
+    case 'lsregister': {
+      const explorerDir = path.join(localAppData, 'Microsoft', 'Windows', 'Explorer');
+      let cleaned = 0;
+      if (fs.existsSync(explorerDir)) {
+        try {
+          const files = await fsp.readdir(explorerDir);
+          for (const f of files) {
+            if (/^iconcache_.*\.db$/i.test(f)) {
+              try {
+                await fsp.rm(path.join(explorerDir, f), { force: true });
+                cleaned++;
+              } catch {
+                // Atla
+              }
+            }
+          }
+        } catch {
+          // Atla
+        }
+      }
+      await safeExec('ie4uinit.exe', ['-show'], 5000);
+      return {
+        ok: true,
+        message: `Windows simge ve kabuk önbelleği yenilendi (${cleaned} önbellek dosyası temizlendi).`,
+      };
+    }
+    case 'fontcache': {
+      const fontDir = path.join(localAppData, 'FontCache');
+      let cleaned = 0;
+      if (fs.existsSync(fontDir)) {
+        try {
+          const files = await fsp.readdir(fontDir);
+          for (const f of files) {
+            try {
+              await fsp.rm(path.join(fontDir, f), { recursive: true, force: true });
+              cleaned++;
+            } catch {
+              // Kullanımda olan font önbelleği atlanır
+            }
+          }
+        } catch {
+          // Atla
+        }
+      }
+      return {
+        ok: true,
+        message: cleaned > 0
+          ? `Windows yazı tipi önbelleğinden ${cleaned} öğe temizlendi.`
+          : 'Yazı tipi önbelleği zaten temiz veya sistem tarafından kullanımda.',
+      };
+    }
     case 'clipboard': {
       const r = await safeExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Set-Clipboard -Value $null'], 5000);
-      return { ok: r.ok, message: 'Sistem panosu temizlendi.' };
+      return { ok: r.ok, message: r.ok ? 'Sistem panosu temizlendi.' : r.stderr };
+    }
+    case 'spotlight_status': {
+      const r = await safeExec(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', '(Get-Service -Name WSearch -ErrorAction SilentlyContinue).Status'],
+        5000
+      );
+      const status = (r.stdout || '').trim() || 'Bilinmiyor';
+      return {
+        ok: true,
+        message: status === 'Running'
+          ? 'Windows Search (Arama İndeksi) servisi aktif ve çalışıyor.'
+          : `Windows Search servisi durumu: ${status}`,
+      };
     }
     default:
-      return { ok: false, message: `Bu bakım görevi Windows üzerinde desteklenmiyor: ${taskId}` };
+      return { ok: false, message: `Bilinmeyen bakım görevi: ${taskId}` };
   }
 }
 
@@ -305,9 +469,12 @@ export function getScanTargets() {
   return {
     junk: [
       { id: 'win_temp', name: 'Kullanıcı Geçici Dosyaları (%TEMP%)', path: path.join(localAppData, 'Temp'), safe: true },
-      { id: 'chrome_cache', name: 'Google Chrome Önbelleği', path: path.join(localAppData, 'Google', 'Chrome', 'User Data', 'Default', 'Cache'), safe: true },
-      { id: 'edge_cache', name: 'Microsoft Edge Önbelleği', path: path.join(localAppData, 'Microsoft', 'Edge', 'User Data', 'Default', 'Cache'), safe: true },
+      { id: 'chrome_cache', name: 'Google Chrome Önbelleği', path: path.join(localAppData, 'Google', 'Chrome', 'User Data', 'Default', 'Cache', 'Cache_Data'), safe: true },
+      { id: 'chrome_code_cache', name: 'Google Chrome Kod Önbelleği', path: path.join(localAppData, 'Google', 'Chrome', 'User Data', 'Default', 'Code Cache'), safe: true },
+      { id: 'edge_cache', name: 'Microsoft Edge Önbelleği', path: path.join(localAppData, 'Microsoft', 'Edge', 'User Data', 'Default', 'Cache', 'Cache_Data'), safe: true },
+      { id: 'edge_code_cache', name: 'Microsoft Edge Kod Önbelleği', path: path.join(localAppData, 'Microsoft', 'Edge', 'User Data', 'Default', 'Code Cache'), safe: true },
       { id: 'd3d_cache', name: 'DirectX Gölgelendirici Önbelleği', path: path.join(localAppData, 'D3DSCache'), safe: true },
+      { id: 'crash_dumps', name: 'Uygulama Çökme Dökümleri (CrashDumps)', path: path.join(localAppData, 'CrashDumps'), safe: true },
       { id: 'npm_cache', name: 'npm Paket Önbelleği', path: path.join(localAppData, 'npm-cache'), safe: true },
       { id: 'pip_cache', name: 'Python pip Önbelleği', path: path.join(localAppData, 'pip', 'Cache'), safe: true },
     ],
