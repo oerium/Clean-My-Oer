@@ -1,0 +1,274 @@
+/**
+ * OER Temizlik Robotu v3 — Sertleştirilmiş Yerel 127.0.0.1 HTTP Köprüsü
+ *
+ * Yalnızca Native macOS Swift/WKWebView kabuğu ve otomatik entegrasyon testleri için kullanılır
+ * (Windows/macOS Electron kabuğunda doğrudan IPC kullanılır, HTTP portu bile açılmaz).
+ *
+ * Güvenlik Katmanları:
+ * - Yalnızca 127.0.0.1 (loopback) arayüzüne bağlanır (0.0.0.0 YASAK).
+ * - 256-bit CSPRNG oturum anahtarı + constant-time doğrulama.
+ * - Host (DNS Rebinding), Origin & Sec-Fetch-Site (CSRF) doğrulaması.
+ * - GET / yalnızca geçerli ?token= ile index.html servis eder (tokensiz 403).
+ * - 2 MB istek gövdesi üst sınırı (413 Payload Too Large).
+ * - Sıkı statik yol çözümleme (path traversal / prefix-bypass engelli).
+ */
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  generateSessionToken,
+  constantTimeTokenEqual,
+  validateHttpSecurityHeaders,
+  resolveSafeStaticPath,
+  MAX_REQUEST_BODY_BYTES,
+} from './security.mjs';
+import { readRecentLogs, writeLog } from './logger.mjs';
+import { loadSettings, saveSettings } from './settings.mjs';
+import platform from './platform/index.mjs';
+import {
+  scanSmartCare,
+  scanCategory,
+  scanClutter,
+  scanTrash,
+  scanSecurity,
+  scanApps,
+  scanExtensions,
+  scanSpaceLens,
+  scanLargeAndDuplicates,
+} from './scanners.mjs';
+import { cleanPaths, shredPaths, checkGitHubUpdate } from './cleaner.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+const UI_DIR = path.join(ROOT_DIR, 'ui');
+
+function loadVersionManifest() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
+  } catch {
+    return { name: 'OER Temizlik Robotu', version: '3.0.0', build: 300, githubRepo: 'oerium/Clean-My-Oer' };
+  }
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > MAX_REQUEST_BODY_BYTES) {
+        reject(Object.assign(new Error('Payload too large'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(Object.assign(new Error('Geçersiz JSON gövdesi'), { status: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+/** API yönlendirici — hem HTTP sunucusu hem Electron IPC aynı çekirdek fonksiyonları kullanır. */
+export async function dispatchApi(route, payload = {}, query = {}) {
+  const manifest = loadVersionManifest();
+  switch (route) {
+    case 'GET /api/meta':
+      return {
+        name: manifest.name,
+        version: manifest.version,
+        build: manifest.build,
+        githubRepo: manifest.githubRepo,
+        platform: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux',
+        arch: process.arch,
+      };
+    case 'GET /api/stats':
+      return platform.getSystemStats();
+    case 'GET /api/settings':
+      return loadSettings();
+    case 'POST /api/settings':
+      return saveSettings(payload);
+    case 'GET /api/logs':
+      return readRecentLogs(300);
+    case 'GET /api/scan/smart':
+      return scanSmartCare();
+    case 'GET /api/scan/junk':
+      return scanCategory('junk');
+    case 'GET /api/scan/creative':
+      return scanCategory('creative');
+    case 'GET /api/scan/mail':
+      return scanCategory('mail');
+    case 'GET /api/scan/privacy':
+      return scanCategory('privacy');
+    case 'GET /api/scan/clutter':
+      return scanClutter();
+    case 'GET /api/scan/trash':
+      return scanTrash();
+    case 'GET /api/scan/security':
+      return scanSecurity();
+    case 'GET /api/scan/apps':
+      return scanApps();
+    case 'GET /api/scan/extensions':
+      return scanExtensions();
+    case 'GET /api/drives':
+      return platform.listDrivesAndCloud();
+    case 'GET /api/spacelens':
+      return scanSpaceLens(query.path || payload.path || null);
+    case 'GET /api/scan/large':
+      return scanLargeAndDuplicates({ path: query.path || payload.path, minMb: query.min_mb || payload.minMb || 50 });
+    case 'GET /api/startup':
+      return { items: await platform.listStartupItems() };
+    case 'POST /api/startup/toggle':
+      return platform.toggleStartupItem(payload.path, Boolean(payload.enable));
+    case 'POST /api/maintenance/run':
+      return platform.runMaintenanceTask(payload.taskId);
+    case 'POST /api/clean':
+      return cleanPaths(payload.paths || [], { dryRun: payload.dryRun, mode: payload.mode });
+    case 'POST /api/trash/empty':
+      return platform.emptyTrash();
+    case 'POST /api/shred':
+      return shredPaths(payload.paths || [], { dryRun: payload.dryRun });
+    case 'POST /api/reveal':
+      return platform.revealInFileManager(payload.path);
+    case 'GET /api/update/check':
+      return checkGitHubUpdate(manifest.version, manifest.githubRepo);
+    default:
+      throw Object.assign(new Error(`Bilinmeyen API rotası: ${route}`), { status: 404 });
+  }
+}
+
+export function createRequestHandler({ token, getPort }) {
+  return async (req, res) => {
+    const activePort = getPort();
+    try {
+      const sec = validateHttpSecurityHeaders(req.headers, activePort);
+      if (!sec.ok) {
+        sendJson(res, sec.status, { error: sec.error });
+        return;
+      }
+
+      const urlObj = new URL(req.url || '/', `http://127.0.0.1:${activePort}`);
+      const pathname = urlObj.pathname;
+      const query = Object.fromEntries(urlObj.searchParams.entries());
+
+      if (pathname.startsWith('/api/')) {
+        const reqToken =
+          req.headers['x-auth-token'] ||
+          req.headers['x-session-token'] ||
+          query.token ||
+          '';
+        if (!constantTimeTokenEqual(String(reqToken), token)) {
+          sendJson(res, 403, { error: 'Yetkisiz API isteği' });
+          return;
+        }
+
+        let body = {};
+        if (req.method === 'POST' || req.method === 'PUT') {
+          body = await readJsonBody(req);
+        }
+
+        const routeKey = `${req.method} ${pathname}`;
+        const result = await dispatchApi(routeKey, body, query);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const rel = pathname === '/' ? 'index.html' : pathname;
+      const safePath = resolveSafeStaticPath(UI_DIR, rel);
+      if (!safePath || !fs.existsSync(safePath) || fs.statSync(safePath).isDirectory()) {
+        sendJson(res, 404, { error: 'Dosya bulunamadı' });
+        return;
+      }
+
+      const ext = path.extname(safePath).toLowerCase();
+      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+
+      if (path.basename(safePath) === 'index.html') {
+        if (!constantTimeTokenEqual(String(query.token || ''), token)) {
+          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('403 Forbidden: Geçerli oturum anahtarı gerekli.');
+          return;
+        }
+        const html = fs.readFileSync(safePath, 'utf8').replaceAll('__SESSION_TOKEN__', token);
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;",
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(html);
+        return;
+      }
+
+      const content = fs.readFileSync(safePath);
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(content);
+    } catch (err) {
+      const status = err.status || 500;
+      writeLog('ERROR', 'HTTP sunucu hatası', { url: req.url, status, error: err.message });
+      sendJson(res, status, { error: err.message || 'Sunucu hatası' });
+    }
+  };
+}
+
+export function startLocalServer(opts = {}) {
+  const token = opts.token || generateSessionToken();
+  const requestedPort = opts.port ?? 0;
+
+  return new Promise((resolve, reject) => {
+    let activePort = 0;
+    const handler = createRequestHandler({ token, getPort: () => activePort });
+    const server = http.createServer(handler);
+
+    server.on('error', reject);
+    server.listen(requestedPort, '127.0.0.1', () => {
+      const addr = server.address();
+      activePort = typeof addr === 'object' && addr ? addr.port : requestedPort;
+      writeLog('INFO', 'Yerel güvenlik köprüsü başlatıldı', { port: activePort });
+      resolve({ server, port: activePort, token });
+    });
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  startLocalServer().then(({ port, token }) => {
+    process.stdout.write(`${JSON.stringify({ ready: true, port, token })}\n`);
+  }).catch((err) => {
+    process.stderr.write(`Sunucu başlatılamadı: ${err.message}\n`);
+    process.exit(1);
+  });
+}

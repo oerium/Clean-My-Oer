@@ -1,9 +1,10 @@
 {
-  "version": "2.3.1",
-  "build": 231,
-  "released_at": "2026-12-06 01:18",
-  "notes": "macOS penceresini fareyle tutup sürükleme ve çift tıklamayla büyütme desteği eklendi.",
-  "default_manifest_url": "https://raw.githubusercontent.com/oerium/Clean-My-Oer/main/version.json",
-  "update_zip_url": "https://raw.githubusercontent.com/oerium/Clean-My-Oer/main/update_bundle.zip",
-  "sha256": "746a2b639fe884944055d13a7ab726f2a55b403669134130adfec9c3704ff321"
+  "name": "OER Temizlik Robotu",
+  "version": "3.0.0",
+  "build": 300,
+  "releaseDate": "2026-12-13",
+  "githubRepo": "oerium/Clean-My-Oer",
+  "minMacOS": "14.0",
+  "minWindows": "10.0.19041",
+  "notes": "Sıfırdan yeniden yazılan v3.0.0: Tek ortak Node.js çekirdeği, Native macOS Swift + Windows Electron kabuğu, 6 tasarım teması + Canlı Renk Stüdyosu, interaktif Sunburst Alan Merceği, Korunan Klasörler (Whitelist), Simülasyon (Dry-Run) modu ve sıfır açık güvenlik mimarisi."
 }

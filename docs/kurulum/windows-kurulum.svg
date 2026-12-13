@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="260" viewBox="0 0 880 260">
+  <rect width="880" height="260" rx="18" fill="#0B1117"/>
+  <text x="36" y="48" fill="#ECF2F8" font-family="Segoe UI,-apple-system,sans-serif" font-size="20" font-weight="700">Windows 10 / 11 Kurulum Rehberi (Setup.exe &amp; Portable.exe)</text>
+  <text x="36" y="72" fill="#8FA3B8" font-family="Segoe UI,-apple-system,sans-serif" font-size="13">Windows SmartScreen uyarısı çıkarsa 3 adımda güvenle başlatın</text>
+  <g transform="translate(36,96)">
+    <rect width="252" height="132" rx="12" fill="#121A23" stroke="#3B82F6" stroke-opacity="0.45"/>
+    <text x="18" y="34" fill="#3B82F6" font-family="Segoe UI,sans-serif" font-size="13" font-weight="700">1. Sürümü İndirin</text>
+    <text x="18" y="62" fill="#ECF2F8" font-family="Segoe UI,sans-serif" font-size="12.5">Setup.exe (Kurulumlu) veya</text>
+    <text x="18" y="82" fill="#8FA3B8" font-family="Segoe UI,sans-serif" font-size="12">Portable.exe (Kurulumsuz)</text>
+    <text x="18" y="100" fill="#8FA3B8" font-family="Segoe UI,sans-serif" font-size="12">dosyasını çalıştırın.</text>
+  </g>
+  <g transform="translate(314,96)">
+    <rect width="252" height="132" rx="12" fill="#121A23" stroke="#06B6D4" stroke-opacity="0.45"/>
+    <text x="18" y="34" fill="#06B6D4" font-family="Segoe UI,sans-serif" font-size="13" font-weight="700">2. SmartScreen Onayı</text>
+    <text x="18" y="62" fill="#ECF2F8" font-family="Segoe UI,sans-serif" font-size="12.5">Mavi ekran çıkarsa</text>
+    <text x="18" y="82" fill="#8FA3B8" font-family="Segoe UI,sans-serif" font-size="12">Ek Bilgi → Yine de Çalıştır</text>
+    <text x="18" y="100" fill="#8FA3B8" font-family="Segoe UI,sans-serif" font-size="12">butonuna tıklayın.</text>
+  </g>
+  <g transform="translate(592,96)">
+    <rect width="252" height="132" rx="12" fill="#121A23" stroke="#10B981" stroke-opacity="0.45"/>
+    <text x="18" y="34" fill="#10B981" font-family="Segoe UI,sans-serif" font-size="13" font-weight="700">3. Sıfır Port, Saf IPC</text>
+    <text x="18" y="62" fill="#ECF2F8" font-family="Segoe UI,sans-serif" font-size="12.5">Windows sürümü yerel port</text>
+    <text x="18" y="82" fill="#8FA3B8" font-family="Segoe UI,sans-serif" font-size="12">açmadan doğrudan güvenli</text>
+    <text x="18" y="100" fill="#8FA3B8" font-family="Segoe UI,sans-serif" font-size="12">Electron IPC ile çalışır.</text>
+  </g>
+</svg>

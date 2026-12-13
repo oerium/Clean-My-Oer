@@ -1,0 +1,300 @@
+/**
+ * OER Temizlik Robotu v3 — Çift Katmanlı Otomatik Güvenlik, Çökme & UX Test Paketi
+ * Sıfır harici bağımlılık; doğrudan `node tests/run_all_tests.mjs` ile çalışır.
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+
+import {
+  generateSessionToken,
+  constantTimeTokenEqual,
+  isPathProtectedForDeletion,
+  isZipEntrySafe,
+  resolveSafeStaticPath,
+  sanitizeFileName,
+} from '../core/security.mjs';
+import { cleanPaths, shredPaths } from '../core/cleaner.mjs';
+import { scanLargeAndDuplicates, scanSpaceLens } from '../core/scanners.mjs';
+import { createRequestHandler } from '../core/server.mjs';
+import { loadSettings, saveSettings } from '../core/settings.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+
+let passed = 0;
+let failed = 0;
+
+async function runTest(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  [PASS] ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  [FAIL] ${name} -> ${err.message}`);
+  }
+}
+
+console.log('\n=== 1. STATİK GÜVENLİK, MARKA TEMİZLİĞİ & UX DENETİMİ ===');
+
+await runTest('ui/index.html içinde inline onclick= kullanılmıyor (CSP uyumlu)', async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'ui/index.html'), 'utf8');
+  assert.equal(/onclick\s*=/i.test(html), false, 'Inline onclick tespit edildi');
+});
+
+await runTest('ui/index.html içinde sabit sürüm metni (v3.0) yok, dinamik yükleniyor', async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'ui/index.html'), 'utf8');
+  assert.equal(/v3\.0/i.test(html), false, 'Sabit v3.0 sürüm metni bulundu');
+});
+
+await runTest('Arayüzde "Cash" yazım hatası veya eski 3. parti marka izi yok', async () => {
+  const files = ['ui/index.html', 'ui/app.js', 'ui/i18n.js', 'README.md'];
+  for (const rel of files) {
+    const txt = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
+    assert.equal(/\bCash\b/.test(txt), false, `${rel} içinde "Cash" hatası var`);
+    assert.equal(/CleanMyOkan/i.test(txt), false, `${rel} içinde eski marka adı kaldı`);
+  }
+});
+
+await runTest('Ana üst çubukta TR -> EN dil butonu yok (yalnızca Ayarlar ekranında)', async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'ui/index.html'), 'utf8');
+  const topbar = html.match(/<header class="topbar">[\s\S]*?<\/header>/)?.[0] || '';
+  assert.equal(/TR\s*[-–>↔]+\s*EN/i.test(topbar), false, 'Üst çubukta dil butonu bulundu');
+});
+
+await runTest('core/ ve electron/ içinde tehlikeli kabuk çağrısı (exec / /bin/sh -c) yok', async () => {
+  const coreFiles = [
+    'core/security.mjs',
+    'core/logger.mjs',
+    'core/settings.mjs',
+    'core/scanners.mjs',
+    'core/cleaner.mjs',
+    'core/server.mjs',
+    'core/platform/macos.mjs',
+    'core/platform/windows.mjs',
+    'electron/main.js',
+  ];
+  for (const rel of coreFiles) {
+    const txt = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
+    assert.equal(/\/bin\/sh\s+-c/.test(txt), false, `${rel} içinde /bin/sh -c bulundu`);
+    assert.equal(/\bexecSync\b/.test(txt), false, `${rel} içinde execSync bulundu`);
+  }
+});
+
+await runTest('Swift kabuğunda zorunlu unwrap (!) veya fatalError yok ve isReleasedWhenClosed = false mevcut', async () => {
+  const swift = fs.readFileSync(path.join(ROOT_DIR, 'macos/OERTemizlikRobotu.swift'), 'utf8');
+  assert.equal(/fatalError\(/.test(swift), false, 'fatalError bulundu');
+  assert.equal(/try!/.test(swift), false, 'try! bulundu');
+  assert.equal(swift.includes('isReleasedWhenClosed = false'), true, 'isReleasedWhenClosed = false eksik');
+});
+
+await runTest('GitHub Actions release.yml macOS için macos-15 ve Windows için windows-latest kullanıyor', async () => {
+  const yml = fs.readFileSync(path.join(ROOT_DIR, '.github/workflows/release.yml'), 'utf8');
+  assert.equal(yml.includes('runs-on: macos-15'), true, 'macos-15 eksik');
+  assert.equal(yml.includes('runs-on: windows-latest'), true, 'windows-latest eksik');
+  assert.equal(yml.includes('macos-14'), false, 'Eski macos-14 kullanılmamalı');
+});
+
+console.log('\n=== 2. ÇEKİRDEK GÜVENLİK & KORUMA TESTLERİ ===');
+
+await runTest('256-bit CSPRNG token üretimi ve sabit zamanlı doğrulama çalışıyor', async () => {
+  const t1 = generateSessionToken();
+  const t2 = generateSessionToken();
+  assert.equal(t1.length, 64);
+  assert.notEqual(t1, t2);
+  assert.equal(constantTimeTokenEqual(t1, t1), true);
+  assert.equal(constantTimeTokenEqual(t1, t2), false);
+  assert.equal(constantTimeTokenEqual(t1, 'short'), false);
+});
+
+await runTest('Sistem kökleri, .ssh, .prproj/.aep ve Whitelist yolları silmeye karşı kilitli', async () => {
+  assert.equal(isPathProtectedForDeletion('/').protected, true);
+  assert.equal(isPathProtectedForDeletion(os.homedir()).protected, true);
+  assert.equal(isPathProtectedForDeletion(path.join(os.homedir(), '.ssh', 'id_rsa')).protected, true);
+  assert.equal(isPathProtectedForDeletion('/tmp/kurgu_projem.prproj').protected, true);
+  assert.equal(isPathProtectedForDeletion('/tmp/animasyon.aep').protected, true);
+  assert.equal(isPathProtectedForDeletion('/tmp/ozel/dosya.txt', ['/tmp/ozel']).protected, true);
+});
+
+await runTest('Path traversal ve Zip-Slip koruması aktif', async () => {
+  const uiDir = path.join(ROOT_DIR, 'ui');
+  assert.equal(resolveSafeStaticPath(uiDir, '../../etc/passwd'), null);
+  assert.equal(resolveSafeStaticPath(uiDir, '../core/server.mjs'), null);
+  assert.notEqual(resolveSafeStaticPath(uiDir, 'styles.css'), null);
+  assert.equal(isZipEntrySafe('/tmp/app', '../../evil.sh'), false);
+  assert.equal(isZipEntrySafe('/tmp/app', 'ui/app.js'), true);
+  assert.equal(sanitizeFileName('../../a:b*c?.txt').includes('..'), false);
+});
+
+console.log('\n=== 3. SANDBOX GERÇEK DOSYA SİSTEMİ & TARAMA TESTLERİ ===');
+
+const sandboxDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'oer-cleaner-test-'));
+process.env.OER_CONFIG_DIR = path.join(sandboxDir, 'config');
+process.env.OER_LOG_DIR = path.join(sandboxDir, 'logs');
+
+try {
+  await runTest('Dry-Run (Simülasyon) modu dosyayı silmeden doğru boyut raporluyor', async () => {
+    const f = path.join(sandboxDir, 'sim_test.tmp');
+    await fsp.writeFile(f, Buffer.alloc(16384, 65));
+    const res = await cleanPaths([f], { dryRun: true, mode: 'permanent' });
+    assert.equal(res.dryRun, true);
+    assert.equal(res.cleanedCount, 1);
+    assert.equal(fs.existsSync(f), true, 'Dry-run sırasında dosya silinmemeli');
+  });
+
+  await runTest('Gerçek temizleme ve Shredder sandbox dosyalarını güvenle siliyor', async () => {
+    const f1 = path.join(sandboxDir, 'clean_me.tmp');
+    const f2 = path.join(sandboxDir, 'shred_me.tmp');
+    await fsp.writeFile(f1, Buffer.alloc(8192, 66));
+    await fsp.writeFile(f2, Buffer.alloc(8192, 67));
+
+    const cRes = await cleanPaths([f1], { dryRun: false, mode: 'permanent' });
+    assert.equal(cRes.cleanedCount, 1);
+    assert.equal(fs.existsSync(f1), false);
+
+    const sRes = await shredPaths([f2], { dryRun: false });
+    assert.equal(sRes.shreddedCount, 1);
+    assert.equal(fs.existsSync(f2), false);
+  });
+
+  await runTest('SHA-256 Kopya (Duplicate) dosya ve Alan Merceği (Space Lens) taraması doğru çalışıyor', async () => {
+    const dupDir = path.join(sandboxDir, 'dups');
+    await fsp.mkdir(dupDir, { recursive: true });
+    const payload = Buffer.alloc(150 * 1024, 42);
+    await fsp.writeFile(path.join(dupDir, 'video_copy_1.bin'), payload);
+    await fsp.writeFile(path.join(dupDir, 'video_copy_2.bin'), payload);
+
+    const scan = await scanLargeAndDuplicates({ path: dupDir, minMb: 1 });
+    assert.equal(scan.duplicates.length, 1);
+    assert.equal(scan.duplicates[0].files.length, 2);
+
+    const sl = await scanSpaceLens(sandboxDir);
+    assert.equal(sl.entries.some((e) => e.name === 'dups'), true);
+  });
+
+  await runTest('Ayarlar, 6 tema ve Whitelist kalıcı olarak kaydedilip okunuyor', async () => {
+    const saved = saveSettings({
+      themePreset: 'warm-graphite',
+      customColors: { enabled: true, accentPrimary: '#F59E0B', accentSecondary: '#EA580C', sidebarTint: '#16161A' },
+      whitelist: [path.join(sandboxDir, 'protected_folder')],
+      dryRunMode: true,
+    });
+    assert.equal(saved.themePreset, 'warm-graphite');
+    assert.equal(saved.customColors.enabled, true);
+    assert.equal(saved.dryRunMode, true);
+    const reloaded = loadSettings();
+    assert.equal(reloaded.whitelist.length, 1);
+  });
+
+  console.log('\n=== 4. HTTP GÜVENLİK & ENTEGRASYON TESTLERİ ===');
+
+  const testPort = 48333;
+  const token = generateSessionToken();
+  const handler = createRequestHandler({ token, getPort: () => testPort });
+
+  async function mockHttp({ method = 'GET', reqPath = '/', headers = {}, body = null }) {
+    const normHeaders = {};
+    for (const [k, v] of Object.entries(headers)) normHeaders[k.toLowerCase()] = v;
+    const req = Readable.from(body ? [Buffer.from(body)] : []);
+    req.method = method;
+    req.url = reqPath;
+    req.headers = normHeaders;
+    req.destroy = () => {};
+
+    let status = 200;
+    const resHeaders = {};
+    const chunks = [];
+    const res = {
+      writeHead(code, hdrs = {}) {
+        status = code;
+        for (const [k, v] of Object.entries(hdrs)) resHeaders[k.toLowerCase()] = v;
+      },
+      end(data) {
+        if (data) chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
+      },
+    };
+    await handler(req, res);
+    return { status, headers: resHeaders, text: Buffer.concat(chunks).toString('utf8') };
+  }
+
+  await runTest('Tokensiz GET / 403 Forbidden dönüyor (Token sızıntısı kapalı)', async () => {
+    const r = await mockHttp({ reqPath: '/', headers: { Host: `127.0.0.1:${testPort}` } });
+    assert.equal(r.status, 403);
+  });
+
+  await runTest('Geçerli ?token= ile GET / 200 OK ve CSP başlığı dönüyor', async () => {
+    const r = await mockHttp({ reqPath: `/?token=${token}`, headers: { Host: `127.0.0.1:${testPort}` } });
+    assert.equal(r.status, 200);
+    assert.equal(r.text.includes(token), true);
+    assert.equal(Boolean(r.headers['content-security-policy']), true);
+  });
+
+  await runTest('DNS Rebinding (sahte Host başlığı) 403 ile engelleniyor', async () => {
+    const r = await mockHttp({ reqPath: '/api/meta', headers: { Host: 'evil.attacker.com', 'X-Auth-Token': token } });
+    assert.equal(r.status, 403);
+  });
+
+  await runTest('CSRF (yabancı Origin ve Sec-Fetch-Site: cross-site) 403 ile engelleniyor', async () => {
+    const r1 = await mockHttp({
+      reqPath: '/api/meta',
+      headers: { Host: `127.0.0.1:${testPort}`, Origin: 'https://evil.site', 'X-Auth-Token': token },
+    });
+    assert.equal(r1.status, 403);
+
+    const r2 = await mockHttp({
+      reqPath: '/api/meta',
+      headers: { Host: `127.0.0.1:${testPort}`, 'Sec-Fetch-Site': 'cross-site', 'X-Auth-Token': token },
+    });
+    assert.equal(r2.status, 403);
+  });
+
+  await runTest('2 MB üzeri gövde DoS saldırısı 413 Payload Too Large ile reddediliyor', async () => {
+    const r = await mockHttp({
+      method: 'POST',
+      reqPath: '/api/settings',
+      headers: {
+        Host: `127.0.0.1:${testPort}`,
+        'X-Auth-Token': token,
+        'Content-Type': 'application/json',
+        'Content-Length': String(3 * 1024 * 1024),
+      },
+    });
+    assert.equal(r.status, 413);
+  });
+
+  await runTest('Statik dizin Path Traversal (/../core/server.mjs) 404 ile engelleniyor', async () => {
+    const r = await mockHttp({
+      reqPath: '/../core/server.mjs',
+      headers: { Host: `127.0.0.1:${testPort}` },
+    });
+    assert.equal(r.status, 404);
+  });
+
+  await runTest('Yetkili GET /api/meta, /api/stats ve /api/logs 200 OK dönüyor', async () => {
+    const h = { Host: `127.0.0.1:${testPort}`, 'X-Auth-Token': token };
+    const rMeta = await mockHttp({ reqPath: '/api/meta', headers: h });
+    assert.equal(rMeta.status, 200);
+    const meta = JSON.parse(rMeta.text);
+    assert.equal(meta.version, '3.0.0');
+
+    const rStats = await mockHttp({ reqPath: '/api/stats', headers: h });
+    assert.equal(rStats.status, 200);
+
+    const rLogs = await mockHttp({ reqPath: '/api/logs', headers: h });
+    assert.equal(rLogs.status, 200);
+    const logs = JSON.parse(rLogs.text);
+    assert.equal(typeof logs.lineCount, 'number');
+  });
+} finally {
+  await fsp.rm(sandboxDir, { recursive: true, force: true });
+}
+
+console.log(`\n=== SONUÇ: ${passed} / ${passed + failed} TEST BAŞARILI ===`);
+if (failed > 0) process.exit(1);

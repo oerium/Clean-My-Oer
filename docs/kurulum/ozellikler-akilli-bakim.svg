@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="300" viewBox="0 0 880 300">
+  <rect width="880" height="300" rx="18" fill="#0B1117"/>
+  <text x="36" y="46" fill="#ECF2F8" font-family="-apple-system,Segoe UI,sans-serif" font-size="20" font-weight="700">Akıllı Bakım (Smart Care) &amp; Video Kurgu Koruması</text>
+  <text x="36" y="69" fill="#8FA3B8" font-family="-apple-system,Segoe UI,sans-serif" font-size="13">Tek tıkla 0–100 Sağlık Skoru, canlı Disk/RAM/Güvenlik takibi ve .prproj / .aep çekirdek koruması</text>
+  <!-- Sağlık Skoru Halkası -->
+  <g transform="translate(56,102)">
+    <rect width="220" height="164" rx="14" fill="#121A23" stroke="#10B981" stroke-opacity="0.45"/>
+    <circle cx="110" cy="74" r="42" fill="none" stroke="#182330" stroke-width="9"/>
+    <circle cx="110" cy="74" r="42" fill="none" stroke="#10B981" stroke-width="9" stroke-dasharray="235 264" stroke-linecap="round" transform="rotate(-90 110 74)"/>
+    <text x="110" y="79" text-anchor="middle" fill="#ECF2F8" font-family="-apple-system,sans-serif" font-size="24" font-weight="800">94</text>
+    <text x="110" y="138" text-anchor="middle" fill="#10B981" font-family="-apple-system,sans-serif" font-size="12.5" font-weight="700">Sistem Sağlık Skoru</text>
+  </g>
+  <!-- Modül Kartları -->
+  <g transform="translate(298,102)">
+    <rect width="266" height="74" rx="12" fill="#121A23" stroke="#06B6D4" stroke-opacity="0.4"/>
+    <text x="16" y="30" fill="#06B6D4" font-family="-apple-system,sans-serif" font-size="13" font-weight="700">▶ Kurgu &amp; Render Önbelleği</text>
+    <text x="16" y="52" fill="#8FA3B8" font-family="-apple-system,sans-serif" font-size="11.5">Adobe Media Cache, Peak, CapCut, DaVinci</text>
+  </g>
+  <g transform="translate(298,192)">
+    <rect width="266" height="74" rx="12" fill="#121A23" stroke="#10B981" stroke-opacity="0.4"/>
+    <text x="16" y="30" fill="#10B981" font-family="-apple-system,sans-serif" font-size="13" font-weight="700">⛨ Güvenlik Kalkanları</text>
+    <text x="16" y="52" fill="#8FA3B8" font-family="-apple-system,sans-serif" font-size="11.5">SIP · Gatekeeper · FileVault · Defender</text>
+  </g>
+  <g transform="translate(582,102)">
+    <rect width="262" height="164" rx="14" fill="#121A23" stroke="#F59E0B" stroke-opacity="0.45"/>
+    <text x="18" y="34" fill="#F59E0B" font-family="-apple-system,sans-serif" font-size="13" font-weight="700">✓ Çekirdek Koruması</text>
+    <text x="18" y="64" fill="#ECF2F8" font-family="-apple-system,sans-serif" font-size="12">• .prproj, .aep, .drp silinmez</text>
+    <text x="18" y="88" fill="#ECF2F8" font-family="-apple-system,sans-serif" font-size="12">• Varsayılan: Çöp Kutusu</text>
+    <text x="18" y="112" fill="#ECF2F8" font-family="-apple-system,sans-serif" font-size="12">• Simülasyon (Dry-Run) modu</text>
+    <text x="18" y="136" fill="#ECF2F8" font-family="-apple-system,sans-serif" font-size="12">• Silme öncesi Tam Yol Onayı</text>
+  </g>
+</svg>

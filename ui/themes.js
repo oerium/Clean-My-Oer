@@ -1,0 +1,144 @@
+/**
+ * OER Temizlik Robotu v3 — Tasarım Temaları & Canlı Renk Stüdyosu
+ * 6 özenle seçilmiş tema + kullanıcıya özel renk seçici + otomatik WCAG kontrast koruması.
+ */
+
+export const THEME_PRESETS = {
+  'obsidian-emerald': {
+    id: 'obsidian-emerald',
+    nameTr: 'Obsidyen Zümrüt',
+    nameEn: 'Obsidian Emerald',
+    mode: 'dark',
+    bg: '#0B1117',
+    surface: '#121A23',
+    surface2: '#182330',
+    sidebar: '#0D151F',
+    border: 'rgba(148, 163, 184, 0.14)',
+    text: '#ECF2F8',
+    muted: '#8FA3B8',
+    accent: '#10B981',
+    accent2: '#06B6D4',
+    danger: '#EF4444',
+    warn: '#F59E0B',
+  },
+  'nordic-frost': {
+    id: 'nordic-frost',
+    nameTr: 'Kuzey Aydınlık',
+    nameEn: 'Nordic Frost',
+    mode: 'light',
+    bg: '#F4F6FA',
+    surface: '#FFFFFF',
+    surface2: '#EDF2F7',
+    sidebar: '#EAEFF6',
+    border: 'rgba(15, 23, 42, 0.10)',
+    text: '#0F172A',
+    muted: '#52627A',
+    accent: '#2563EB',
+    accent2: '#0D9488',
+    danger: '#DC2626',
+    warn: '#D97706',
+  },
+  'midnight-ocean': {
+    id: 'midnight-ocean',
+    nameTr: 'Gece Okyanusu',
+    nameEn: 'Midnight Ocean',
+    mode: 'dark',
+    bg: '#071120',
+    surface: '#0E1C33',
+    surface2: '#152745',
+    sidebar: '#0A1527',
+    border: 'rgba(148, 163, 184, 0.16)',
+    text: '#EFF6FF',
+    muted: '#93AED0',
+    accent: '#3B82F6',
+    accent2: '#38BDF8',
+    danger: '#F87171',
+    warn: '#FBBF24',
+  },
+  'warm-graphite': {
+    id: 'warm-graphite',
+    nameTr: 'Kurgu Stüdyosu',
+    nameEn: 'Warm Graphite Studio',
+    mode: 'dark',
+    bg: '#131316',
+    surface: '#1B1B20',
+    surface2: '#25252C',
+    sidebar: '#16161A',
+    border: 'rgba(255, 255, 255, 0.10)',
+    text: '#F5F5F4',
+    muted: '#A1A1AA',
+    accent: '#F59E0B',
+    accent2: '#EA580C',
+    danger: '#EF4444',
+    warn: '#FBBF24',
+  },
+  'amethyst-velvet': {
+    id: 'amethyst-velvet',
+    nameTr: 'Ametist Kadife',
+    nameEn: 'Amethyst Velvet',
+    mode: 'dark',
+    bg: '#100C1A',
+    surface: '#191329',
+    surface2: '#231B38',
+    sidebar: '#130E20',
+    border: 'rgba(196, 181, 253, 0.15)',
+    text: '#F5F3FF',
+    muted: '#A79EC4',
+    accent: '#8B5CF6',
+    accent2: '#EC4899',
+    danger: '#F43F5E',
+    warn: '#F59E0B',
+  },
+  'minimal-paper': {
+    id: 'minimal-paper',
+    nameTr: 'Minimal Kağıt',
+    nameEn: 'Minimal Paper',
+    mode: 'light',
+    bg: '#FAF9F6',
+    surface: '#FFFFFF',
+    surface2: '#F1EFEA',
+    sidebar: '#F3F1EC',
+    border: 'rgba(28, 25, 23, 0.10)',
+    text: '#1C1917',
+    muted: '#57534E',
+    accent: '#15803D',
+    accent2: '#0F766E',
+    danger: '#B91C1C',
+    warn: '#B45309',
+  },
+};
+
+/** Seçilen vurgu rengi için WCAG AA kontrastına göre siyah/beyaz yazı rengi hesaplar. */
+export function getContrastTextColor(hex) {
+  const clean = String(hex || '#10B981').replace('#', '');
+  if (clean.length !== 6) return '#FFFFFF';
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.54 ? '#0B1117' : '#FFFFFF';
+}
+
+export function applyThemeToDocument(settings) {
+  const preset = THEME_PRESETS[settings?.themePreset] || THEME_PRESETS['obsidian-emerald'];
+  const custom = settings?.customColors || {};
+  const root = document.documentElement;
+
+  const accent = custom.enabled && custom.accentPrimary ? custom.accentPrimary : preset.accent;
+  const accent2 = custom.enabled && custom.accentSecondary ? custom.accentSecondary : preset.accent2;
+  const sidebar = custom.enabled && custom.sidebarTint ? custom.sidebarTint : preset.sidebar;
+
+  root.dataset.themeMode = preset.mode;
+  root.style.setProperty('--bg', preset.bg);
+  root.style.setProperty('--surface', preset.surface);
+  root.style.setProperty('--surface-2', preset.surface2);
+  root.style.setProperty('--sidebar', sidebar);
+  root.style.setProperty('--border', preset.border);
+  root.style.setProperty('--text', preset.text);
+  root.style.setProperty('--muted', preset.muted);
+  root.style.setProperty('--accent', accent);
+  root.style.setProperty('--accent-2', accent2);
+  root.style.setProperty('--accent-contrast', getContrastTextColor(accent));
+  root.style.setProperty('--danger', preset.danger);
+  root.style.setProperty('--warn', preset.warn);
+}

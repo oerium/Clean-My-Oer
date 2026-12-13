@@ -1,0 +1,89 @@
+name: Release OER Temizlik Robotu (macOS + Windows)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-core:
+    name: Güvenlik ve Çekirdek Testleri
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Otomatik Test Paketini Çalıştır
+        run: node tests/run_all_tests.mjs
+
+  build-macos-native:
+    name: macOS Native (.dmg + .zip)
+    needs: test-core
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: macOS Testlerini Çalıştır
+        run: node tests/run_all_tests.mjs
+      - name: İkonları ve Native macOS Uygulamasını Derle
+        run: bash macos/build_macos_app.sh
+      - name: macOS Paketlerini Yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-artifacts
+          path: |
+            dist/*.dmg
+            dist/*.zip
+
+  build-windows:
+    name: Windows 64-bit (Setup.exe + Portable.exe)
+    needs: test-core
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Windows Testlerini Çalıştır
+        run: node tests/run_all_tests.mjs
+      - name: Electron Paket Manifestosunu Hazırla ve Bağımlılıkları Yükle
+        shell: pwsh
+        run: |
+          if (!(Test-Path "package.json")) { Copy-Item "electron/manifest.json" "package.json" }
+          npm install
+      - name: Windows Setup.exe ve Portable.exe Derle
+        run: npm run build:win
+      - name: Windows Paketlerini Yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-artifacts
+          path: |
+            dist/*.exe
+
+  publish-release:
+    name: Birleşik GitHub Release Yayınla
+    needs: [build-macos-native, build-windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+      - name: SHA-256 Doğrulama Dosyası Oluştur
+        run: |
+          cd release-files
+          sha256sum * > SHA256SUMS.txt
+      - name: GitHub Release Oluştur
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-files/*
