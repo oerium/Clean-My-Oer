@@ -156,6 +156,8 @@ export async function dispatchApi(route, payload = {}, query = {}) {
       return cleanPaths(payload.paths || [], { dryRun: payload.dryRun, mode: payload.mode });
     case 'POST /api/trash/empty':
       return platform.emptyTrash();
+    case 'POST /api/permissions/fda':
+      return platform.openFullDiskAccessSettings();
     case 'POST /api/shred':
       return shredPaths(payload.paths || [], { dryRun: payload.dryRun });
     case 'POST /api/reveal':

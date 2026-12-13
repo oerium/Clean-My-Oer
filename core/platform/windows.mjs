@@ -172,6 +172,40 @@ export async function emptyTrash() {
   return { ok: res.ok, message: res.ok ? 'Geri Dönüşüm Kutusu boşaltıldı.' : res.stderr };
 }
 
+export async function listTrashFallback() {
+  const ps = [
+    '$sh = New-Object -ComObject Shell.Application',
+    '$rb = $sh.NameSpace(10)',
+    '$out = @()',
+    'if ($rb) {',
+    '  foreach ($i in ($rb.Items() | Select-Object -First 80)) {',
+    '    $out += [PSCustomObject]@{ name = $i.Name; path = $i.Path; bytes = [int64]$i.Size }',
+    '  }',
+    '}',
+    '$out | ConvertTo-Json -Compress',
+  ].join('; ');
+  const res = await safeExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 10000);
+  if (!res.ok || !res.stdout.trim()) return { ok: false, items: [], totalBytes: 0, fileCount: 0 };
+  try {
+    const parsed = JSON.parse(res.stdout.trim());
+    const arr = Array.isArray(parsed) ? parsed : [parsed];
+    const items = arr.filter((x) => x && x.name).map((x) => ({
+      name: String(x.name),
+      path: String(x.path || ''),
+      bytes: Math.max(0, Number(x.bytes) || 0),
+      isDir: false,
+    }));
+    const totalBytes = items.reduce((a, b) => a + b.bytes, 0);
+    return { ok: true, items, totalBytes, fileCount: items.length };
+  } catch {
+    return { ok: false, items: [], totalBytes: 0, fileCount: 0 };
+  }
+}
+
+export async function openFullDiskAccessSettings() {
+  return { ok: false, message: 'Tam Disk Erişimi yalnızca macOS içindir.' };
+}
+
 export async function revealInFileManager(targetPath) {
   const abs = path.resolve(targetPath);
   const res = await safeExec('explorer.exe', [`/select,${abs}`], 5000);

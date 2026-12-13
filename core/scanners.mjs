@@ -17,6 +17,7 @@ import { loadSettings } from './settings.mjs';
 export async function measurePath(targetPath, opts = {}) {
   const maxDepth = opts.maxDepth ?? 6;
   const maxEntries = opts.maxEntries ?? 4000;
+  const excludeSet = new Set((opts.excludePaths || []).map((p) => path.resolve(p)));
   let totalBytes = 0;
   let cloudBytes = 0;
   let fileCount = 0;
@@ -24,6 +25,7 @@ export async function measurePath(targetPath, opts = {}) {
 
   async function walk(curPath, depth) {
     if (depth > maxDepth || scannedEntries >= maxEntries) return;
+    if (depth > 0 && excludeSet.has(path.resolve(curPath))) return;
     let st;
     try {
       st = await fsp.lstat(curPath);
@@ -85,10 +87,15 @@ export async function scanCategory(categoryName) {
   const items = [];
   let totalBytes = 0;
 
+  const allTargetPaths = targets.map((x) => path.resolve(x.path));
+
   for (const t of targets) {
     if (!fs.existsSync(t.path)) continue;
+    const resolvedT = path.resolve(t.path);
+    // Aynı kategoride daha spesifik alt klasör hedefleri varsa çift sayımı önlemek için dışla
+    const childExcludes = allTargetPaths.filter((p) => p !== resolvedT && p.startsWith(resolvedT + path.sep));
     const prot = isPathProtectedForDeletion(t.path, settings.whitelist);
-    const stat = await measurePath(t.path, { maxDepth: 5, maxEntries: 3000 });
+    const stat = await measurePath(t.path, { maxDepth: 5, maxEntries: 3000, excludePaths: childExcludes });
     if (stat.bytes === 0 && stat.fileCount === 0) continue;
 
     // Alt öğeleri (ilk seviye) topla ki kullanıcı tek tek seçebilsin
@@ -99,9 +106,11 @@ export async function scanCategory(categoryName) {
         const entries = await fsp.readdir(t.path, { withFileTypes: true });
         for (const e of entries.slice(0, 60)) {
           const childPath = path.join(t.path, e.name);
+          const resolvedChild = path.resolve(childPath);
+          if (childExcludes.some((ex) => ex === resolvedChild || ex.startsWith(resolvedChild + path.sep))) continue;
           const childProt = isPathProtectedForDeletion(childPath, settings.whitelist);
           if (childProt.protected) continue;
-          const m = await measurePath(childPath, { maxDepth: 3, maxEntries: 500 });
+          const m = await measurePath(childPath, { maxDepth: 3, maxEntries: 500, excludePaths: childExcludes });
           if (m.bytes > 0) {
             children.push({
               name: e.name,
@@ -191,12 +200,14 @@ export async function scanClutter() {
   return { totalBytes, itemCount: items.length, items };
 }
 
-/** Çöp Kutusu taraması. */
+/** Çöp Kutusu taraması (TCC izni yoksa Finder / Shell yedek listelemesine geçer). */
 export async function scanTrash() {
   const trashPaths = platform.getScanTargets().trashPaths || [];
   let totalBytes = 0;
   let fileCount = 0;
   const items = [];
+  let permissionDenied = false;
+  let source = 'fs';
 
   for (const tp of trashPaths) {
     if (!fs.existsSync(tp)) continue;
@@ -209,13 +220,25 @@ export async function scanTrash() {
         fileCount += Math.max(1, m.fileCount);
         items.push({ name: e.name, path: fullPath, bytes: m.bytes, isDir: e.isDirectory() });
       }
-    } catch {
-      // TCC izni yoksa boş döner, Finder üzerinden boşaltma yine çalışır
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        permissionDenied = true;
+      }
+    }
+  }
+
+  if ((permissionDenied || trashPaths.length === 0) && typeof platform.listTrashFallback === 'function') {
+    const fb = await platform.listTrashFallback();
+    if (fb.ok) {
+      source = 'system';
+      items.push(...fb.items);
+      totalBytes = fb.totalBytes;
+      fileCount = fb.fileCount;
     }
   }
 
   items.sort((a, b) => b.bytes - a.bytes);
-  return { totalBytes, fileCount, items };
+  return { totalBytes, fileCount, items, source, permissionDenied };
 }
 
 /** Güvenlik Kalkanları + Şüpheli Başlangıç / Adware kontrolü. */

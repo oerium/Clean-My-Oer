@@ -401,17 +401,25 @@ async function loadTrash() {
   renderLoading(root, 'Çöp Kutusu kontrol ediliyor...');
   try {
     const data = await api('GET /api/scan/trash');
+    const needsFda = Boolean(data.permissionDenied && state.meta.platform === 'macos');
     root.innerHTML = `
-      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
         <div>
           <h2 style="margin:0 0 4px 0;font-size:18px;">Çöp Kutusu</h2>
-          <div style="color:var(--muted);font-size:13px;">Tespit edilen boyut: <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong> (${data.fileCount} dosya)</div>
+          <div style="color:var(--muted);font-size:13px;">Tespit edilen boyut: <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong> (${data.fileCount} öğe${data.source === 'system' ? ' · Finder' : ''})</div>
         </div>
-        <button class="btn btn-danger" id="btn-empty-trash">⌫ ${escapeHtml(t('actions.emptyTrash'))}</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${needsFda ? '<button class="btn" id="btn-open-fda">Tam Disk Erişimi Ver</button>' : ''}
+          <button class="btn" id="btn-trash-rescan">↻ Yenile</button>
+          <button class="btn btn-danger" id="btn-empty-trash">⌫ ${escapeHtml(t('actions.emptyTrash'))}</button>
+        </div>
       </div>
+      ${needsFda && (data.items || []).length === 0
+        ? '<div class="card" style="margin-bottom:12px;border-color:var(--accent);font-size:13px;color:var(--muted);">macOS gizlilik koruması nedeniyle ~/.Trash doğrudan okunamadı. <strong>Tam Disk Erişimi Ver</strong> butonuna tıklayıp uygulamayı etkinleştirin veya doğrudan <strong>Çöp Kutusunu Boşalt</strong> butonunu kullanın.</div>'
+        : ''}
       <div class="item-list">
         ${(data.items || []).length === 0
-          ? '<div class="card" style="color:var(--muted);text-align:center;">Çöp Kutusu boş veya sistem izni nedeniyle içerik listelenmedi (Boşalt butonu doğrudan sistem üzerinden çalışır).</div>'
+          ? '<div class="card" style="color:var(--muted);text-align:center;">Çöp Kutusu boş.</div>'
           : data.items.map((it) => `
               <div class="item-row">
                 <div class="item-left">
@@ -425,6 +433,11 @@ async function loadTrash() {
             `).join('')}
       </div>
     `;
+    root.querySelector('#btn-trash-rescan')?.addEventListener('click', loadTrash);
+    root.querySelector('#btn-open-fda')?.addEventListener('click', async () => {
+      const res = await api('POST /api/permissions/fda');
+      showToast(res.message || 'Sistem Ayarları açıldı.');
+    });
     root.querySelector('#btn-empty-trash')?.addEventListener('click', () => {
       openConfirmModal({
         title: 'Çöp Kutusunu Boşalt',
@@ -795,7 +808,10 @@ async function loadLargeAndDuplicates() {
         </div>
 
         <div class="card">
-          <div class="card-title">Birebir Kopyalar (SHA-256) (${data.duplicates.length} grup)</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div class="card-title" style="margin:0;">Birebir Kopyalar (SHA-256) (${data.duplicates.length} grup)</div>
+            ${data.duplicates.length > 0 ? '<button class="btn btn-sm btn-primary" id="btn-clean-dups">Fazla Kopyaları Temizle</button>' : ''}
+          </div>
           <div class="item-list" style="margin-top:10px;">
             ${data.duplicates.length === 0
               ? '<div style="color:var(--muted);">Birebir kopya dosya tespit edilmedi.</div>'
@@ -815,6 +831,22 @@ async function loadLargeAndDuplicates() {
       </div>
     `;
     bindRevealButtons(root);
+    root.querySelector('#btn-clean-dups')?.addEventListener('click', () => {
+      const redundant = [];
+      for (const g of data.duplicates) {
+        for (const fp of g.files.slice(1)) redundant.push({ path: fp, bytes: g.bytes });
+      }
+      openConfirmModal({
+        title: 'Fazla Kopyaları Temizle',
+        description: `Orijinal dosyalar korunarak ${redundant.length} adet birebir kopya işlenecek.`,
+        items: redundant,
+        onConfirm: async () => {
+          const res = await api('POST /api/clean', { paths: redundant.map((x) => x.path) });
+          showToast(`${res.cleanedCount} kopya temizlendi (${formatBytes(res.freedBytes)}).`);
+          await loadLargeAndDuplicates();
+        },
+      });
+    });
   } catch (err) {
     renderLoadError(root, err.message, loadLargeAndDuplicates);
   }
@@ -1024,7 +1056,8 @@ async function loadSettingsView() {
         <div style="font-weight:700;">OER Temizlik Robotu v${escapeHtml(state.meta.version)} (Build ${escapeHtml(state.meta.build)})</div>
         <div style="font-size:12.5px;color:var(--muted);" id="update-status-text">GitHub Releases üzerinden ücretsiz güncelleme kontrolü</div>
       </div>
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        ${state.meta.platform === 'macos' ? '<button class="btn" id="btn-settings-fda">Tam Disk Erişimi</button>' : ''}
         <button class="btn" id="btn-export-logs">↓ ${escapeHtml(t('actions.exportLogs'))}</button>
         <button class="btn btn-primary" id="btn-check-update">↻ ${escapeHtml(t('actions.checkUpdates'))}</button>
       </div>
@@ -1089,6 +1122,11 @@ async function loadSettingsView() {
       state.settings = await api('POST /api/settings', { whitelist: next });
       loadSettingsView();
     });
+  });
+
+  root.querySelector('#btn-settings-fda')?.addEventListener('click', async () => {
+    const res = await api('POST /api/permissions/fda');
+    showToast(res.message || 'Tam Disk Erişimi penceresi açıldı.');
   });
 
   root.querySelector('#btn-export-logs')?.addEventListener('click', async () => {

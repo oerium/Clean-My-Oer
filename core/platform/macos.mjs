@@ -100,8 +100,9 @@ export async function getSystemStats() {
     if (lines.length >= 2) {
       const cols = lines[1].trim().split(/\s+/);
       diskTotal = Number(cols[1] || 0) * 1024;
-      diskUsed = Number(cols[2] || 0) * 1024;
       diskFree = Number(cols[3] || 0) * 1024;
+      // APFS'te cols[2] yalnızca salt-okunur sistem anlık görüntüsünü gösterir; gerçek kullanım total - free'dir
+      diskUsed = Math.max(0, diskTotal - diskFree);
     }
   }
 
@@ -203,6 +204,51 @@ export async function emptyTrash() {
   return { ok: false, error: res.stderr || 'Çöp Kutusu boşaltılamadı (Finder izni gerekebilir).' };
 }
 
+/** ~/.Trash TCC (Tam Disk Erişimi) engeline takılırsa Finder üzerinden yedek listeleme yapar. */
+export async function listTrashFallback() {
+  const script = [
+    'tell application "Finder"',
+    '  set outLines to {}',
+    '  set idx to 0',
+    '  repeat with itm in (items of trash)',
+    '    set idx to idx + 1',
+    '    if idx > 80 then exit repeat',
+    '    try',
+    '      set n to name of itm as text',
+    '      set s to 0',
+    '      try',
+    '        set s to size of itm',
+    '        if s is missing value then set s to 0',
+    '      end try',
+    '      set p to POSIX path of (itm as alias)',
+    '      set end of outLines to (n & "\t" & (s as text) & "\t" & p)',
+    '    end try',
+    '  end repeat',
+    '  set AppleScript\'s text item delimiters to linefeed',
+    '  return outLines as text',
+    'end tell',
+  ].join('\n');
+  const res = await safeExec('/usr/bin/osascript', ['-e', script], 12000);
+  if (!res.ok) return { ok: false, items: [], totalBytes: 0, fileCount: 0 };
+  const lines = res.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const items = [];
+  let totalBytes = 0;
+  for (const line of lines) {
+    const [name, sizeStr, fullPath] = line.split('\t');
+    if (!name) continue;
+    const bytes = Math.max(0, Number(sizeStr) || 0);
+    totalBytes += bytes;
+    items.push({ name, path: fullPath || path.join(os.homedir(), '.Trash', name), bytes, isDir: false });
+  }
+  return { ok: true, items, totalBytes, fileCount: items.length };
+}
+
+/** macOS Sistem Ayarları > Gizlilik ve Güvenlik > Tam Disk Erişimi penceresini açar. */
+export async function openFullDiskAccessSettings() {
+  const res = await safeExec('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'], 5000);
+  return { ok: res.ok, message: res.ok ? 'Tam Disk Erişimi ayar penceresi açıldı.' : res.stderr };
+}
+
 /** Dosya veya klasörü Finder'da gösterir. */
 export async function revealInFileManager(targetPath) {
   const abs = path.resolve(targetPath);
@@ -277,8 +323,8 @@ export async function runMaintenanceTask(taskId) {
       return { ok: r.ok, message: r.ok ? 'Kullanıcı yazı tipi (Font) önbelleği temizlendi.' : r.stderr };
     }
     case 'clipboard': {
-      const r = await safeExec('/usr/bin/pbcopy', [], 4000);
-      return { ok: r.ok, message: 'Sistem panosu temizlendi.' };
+      const r = await safeExec('/usr/bin/osascript', ['-e', 'set the clipboard to ""'], 4000);
+      return { ok: r.ok, message: r.ok ? 'Sistem panosu temizlendi.' : r.stderr };
     }
     case 'spotlight_status': {
       const r = await safeExec('/usr/bin/mdutil', ['-s', '/'], 5000);

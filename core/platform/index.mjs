@@ -16,6 +16,8 @@ export const {
   getSecurityShields,
   moveToTrash,
   emptyTrash,
+  listTrashFallback,
+  openFullDiskAccessSettings,
   revealInFileManager,
   listStartupItems,
   toggleStartupItem,

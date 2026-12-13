@@ -67,7 +67,7 @@ jobs:
             author = "OER Studio"
             license = "MIT"
             scripts = @{
-              "build:win" = "electron-builder --win nsis portable --x64"
+              "build:win" = "electron-builder --win nsis portable --x64 --publish never"
             }
             devDependencies = @{
               electron = "^35.0.0"
