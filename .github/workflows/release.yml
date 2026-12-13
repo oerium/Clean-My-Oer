@@ -1,4 +1,4 @@
-name: Release OER Temizlik Robotu (macOS + Windows)
+name: Release Clean My OER (macOS + Windows)
 
 on:
   push:
@@ -53,13 +53,58 @@ jobs:
           node-version: '22'
       - name: Windows Testlerini Çalıştır
         run: node tests/run_all_tests.mjs
-      - name: Electron Paket Manifestosunu Hazırla ve Bağımlılıkları Yükle
+      - name: Windows Derleme Yapılandırmasını Oluştur
         shell: pwsh
         run: |
-          if (!(Test-Path "package.json")) { Copy-Item "electron/manifest.json" "package.json" }
+          $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          $pkg = @{
+            name = "clean-my-oer"
+            productName = "OER Temizlik Robotu"
+            version = $ver
+            description = "macOS ve Windows için güvenli sistem temizleme ve Alan Merceği uygulaması."
+            main = "electron/main.js"
+            type = "module"
+            author = "OER Studio"
+            license = "MIT"
+            scripts = @{
+              "build:win" = "electron-builder --win nsis portable --x64"
+            }
+            devDependencies = @{
+              electron = "^35.0.0"
+              "electron-builder" = "^25.1.8"
+            }
+            build = @{
+              appId = "com.oer.temizlikrobotu"
+              productName = "OER Temizlik Robotu"
+              copyright = "Copyright © 2026 OER Studio"
+              directories = @{ output = "dist"; buildResources = "assets" }
+              files = @("electron/**/*", "core/**/*", "ui/**/*", "assets/**/*", "version.json", "package.json")
+              win = @{
+                icon = "assets/AppIcon.ico"
+                target = @(
+                  @{ target = "nsis"; arch = @("x64") },
+                  @{ target = "portable"; arch = @("x64") }
+                )
+              }
+              nsis = @{
+                oneClick = $false
+                allowToChangeInstallationDirectory = $true
+                createDesktopShortcut = $true
+                createStartMenuShortcut = $true
+                shortcutName = "OER Temizlik Robotu"
+                artifactName = "Clean-My-OER-Setup-$ver." + '${ext}'
+              }
+              portable = @{
+                artifactName = "Clean-My-OER-Portable-$ver." + '${ext}'
+              }
+            }
+          } | ConvertTo-Json -Depth 10
+          Set-Content -Path "package.json" -Value $pkg -Encoding UTF8
+      - name: Bağımlılıkları Yükle ve Windows Paketlerini Derle
+        shell: pwsh
+        run: |
           npm install
-      - name: Windows Setup.exe ve Portable.exe Derle
-        run: npm run build:win
+          npm run build:win
       - name: Windows Paketlerini Yükle
         uses: actions/upload-artifact@v4
         with:

@@ -6,5 +6,5 @@
   "githubRepo": "oerium/Clean-My-Oer",
   "minMacOS": "14.0",
   "minWindows": "10.0.19041",
-  "notes": "Sıfırdan yeniden yazılan v3.0.0: Tek ortak Node.js çekirdeği, Native macOS Swift + Windows Electron kabuğu, 6 tasarım teması + Canlı Renk Stüdyosu, interaktif Sunburst Alan Merceği, Korunan Klasörler (Whitelist), Simülasyon (Dry-Run) modu ve sıfır açık güvenlik mimarisi."
+  "notes": "v3.0.0 büyük mimari geçişidir (yeni ortak çekirdek, 6 tema ve Renk Stüdyosu, Sunburst Alan Merceği, macOS Native + Windows Electron). Önceki v2.x sürümlerinden otomatik geçiş yapılamaz; yeni kurulum dosyasını (.dmg veya Setup.exe) GitHub oerium/Clean-My-Oer Releases sayfasından tek seferlik indirin."
 }
