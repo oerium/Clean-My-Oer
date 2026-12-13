@@ -40,7 +40,7 @@ import {
   scanSpaceLens,
   scanLargeAndDuplicates,
 } from './scanners.mjs';
-import { cleanPaths, shredPaths, checkGitHubUpdate } from './cleaner.mjs';
+import { cleanPaths, shredPaths, checkGitHubUpdate, installGitHubUpdate } from './cleaner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -167,7 +167,11 @@ export async function dispatchApi(route, payload = {}, query = {}) {
     case 'POST /api/maintenance/run':
       return platform.runMaintenanceTask(payload.taskId);
     case 'POST /api/clean':
-      return cleanPaths(payload.paths || [], { dryRun: payload.dryRun, mode: payload.mode });
+      return cleanPaths(payload.paths || [], {
+        dryRun: payload.dryRun,
+        mode: payload.mode,
+        allowAdminPrompt: Boolean(payload.allowAdminPrompt),
+      });
     case 'POST /api/trash/empty':
       return platform.emptyTrash();
     case 'POST /api/permissions/fda':
@@ -178,6 +182,8 @@ export async function dispatchApi(route, payload = {}, query = {}) {
       return platform.revealInFileManager(payload.path);
     case 'GET /api/update/check':
       return checkGitHubUpdate(manifest.version, manifest.githubRepo);
+    case 'POST /api/update/install':
+      return installGitHubUpdate(manifest.version, manifest.githubRepo);
     default:
       throw Object.assign(new Error(`Bilinmeyen API rotası: ${route}`), { status: 404 });
   }

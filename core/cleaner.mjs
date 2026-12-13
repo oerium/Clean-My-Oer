@@ -84,9 +84,9 @@ async function bestEffortRemoveSafeCache(targetPath) {
 }
 
 /** Tek bir dosya veya alt klasörü siler (Çöp Kutusu veya kalıcı; güvenli önbelleklerde kilit/TCC yedeğiyle). */
-async function deleteSingleItem(abs, { mode, allowCacheDirectFallback }) {
+async function deleteSingleItem(abs, { mode, allowCacheDirectFallback, allowAdminPrompt }) {
   if (mode === 'trash') {
-    const tr = await platform.moveToTrash(abs);
+    const tr = await platform.moveToTrash(abs, { allowAdminPrompt });
     if (tr.ok) return { ok: true, method: tr.method };
     if (!allowCacheDirectFallback) {
       return { ok: false, error: tr.error || 'Çöp kutusuna taşınamadı' };
@@ -118,6 +118,7 @@ export async function cleanPaths(paths = [], options = {}) {
   const settings = loadSettings();
   const dryRun = options.dryRun !== undefined ? Boolean(options.dryRun) : settings.dryRunMode;
   const mode = options.mode || settings.deleteMode || 'trash'; // 'trash' | 'permanent'
+  const allowAdminPrompt = Boolean(options.allowAdminPrompt);
 
   const results = {
     dryRun,
@@ -192,6 +193,7 @@ export async function cleanPaths(paths = [], options = {}) {
       const del = await deleteSingleItem(abs, {
         mode,
         allowCacheDirectFallback: isSafeCacheOrLogDescendant(abs),
+        allowAdminPrompt,
       });
       if (!del.ok) {
         results.skippedCount++;
@@ -302,61 +304,171 @@ export async function shredPaths(paths = [], options = {}) {
   return results;
 }
 
-/** GitHub Releases API (/releases/latest) üzerinden sürüm kontrolü yapar. */
-export async function checkGitHubUpdate(currentVersion, githubRepo = 'oerium/Clean-My-Oer') {
-  return new Promise((resolve) => {
+/** HTTPS yönlendirmelerini (GitHub Releases 302 CDN) takip ederek dosya veya metin indirir. */
+function httpsFetch(url, destFile = null, maxRedirects = 5) {
+  return new Promise((resolve, reject) => {
     const req = https.get(
-      `https://api.github.com/repos/${githubRepo}/releases/latest`,
+      url,
       {
         headers: {
-          'User-Agent': `OER-Temizlik-Robotu/${currentVersion}`,
-          Accept: 'application/vnd.github+json',
+          'User-Agent': 'OER-Temizlik-Robotu-Updater/3',
+          Accept: destFile ? 'application/octet-stream' : 'application/vnd.github+json',
         },
-        timeout: 6000,
+        timeout: 30000,
       },
       (res) => {
-        let data = '';
-        res.on('data', (c) => { data += c; });
-        res.on('end', () => {
-          if (res.statusCode !== 200) {
-            resolve({
-              currentVersion,
-              latestVersion: currentVersion,
-              hasUpdate: false,
-              releaseUrl: `https://github.com/${githubRepo}/releases`,
-              status: res.statusCode === 404 ? 'İlk GitHub yayını bekleniyor' : `HTTP ${res.statusCode}`,
-            });
-            return;
-          }
-          try {
-            const json = JSON.parse(data);
-            const latest = String(json.tag_name || currentVersion).replace(/^v/i, '');
-            resolve({
-              currentVersion,
-              latestVersion: latest,
-              hasUpdate: latest !== currentVersion,
-              releaseUrl: json.html_url || `https://github.com/${githubRepo}/releases`,
-              notes: json.body || '',
-              status: latest !== currentVersion ? 'Yeni sürüm mevcut' : 'Güncel',
-            });
-          } catch {
-            resolve({ currentVersion, latestVersion: currentVersion, hasUpdate: false, status: 'Yanıt ayrıştırılamadı' });
-          }
-        });
+        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && maxRedirects > 0) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, url).toString();
+          httpsFetch(nextUrl, destFile, maxRedirects - 1).then(resolve, reject);
+          return;
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error(`HTTP ${res.statusCode}`));
+          return;
+        }
+        if (destFile) {
+          const out = fs.createWriteStream(destFile);
+          res.pipe(out);
+          out.on('finish', () => out.close(() => resolve({ ok: true, filePath: destFile })));
+          out.on('error', reject);
+        } else {
+          let data = '';
+          res.on('data', (c) => { data += c; });
+          res.on('end', () => resolve({ ok: true, text: data }));
+        }
       }
     );
-    req.on('error', () => {
-      resolve({
-        currentVersion,
-        latestVersion: currentVersion,
-        hasUpdate: false,
-        releaseUrl: `https://github.com/${githubRepo}/releases`,
-        status: 'Çevrimdışı (yerel mod)',
-      });
-    });
+    req.on('error', reject);
     req.on('timeout', () => {
       req.destroy();
-      resolve({ currentVersion, latestVersion: currentVersion, hasUpdate: false, status: 'Zaman aşımı' });
+      reject(new Error('Bağlantı zaman aşımı'));
     });
   });
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map(Number);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** GitHub Releases API (/releases/latest) üzerinden sürüm ve platform paketini kontrol eder. */
+export async function checkGitHubUpdate(currentVersion, githubRepo = 'oerium/Clean-My-Oer') {
+  try {
+    const { text } = await httpsFetch(`https://api.github.com/repos/${githubRepo}/releases/latest`);
+    const json = JSON.parse(text);
+    const latest = String(json.tag_name || currentVersion).replace(/^v/i, '');
+    const assets = Array.isArray(json.assets) ? json.assets : [];
+
+    let picked = null;
+    if (process.platform === 'darwin') {
+      picked = assets.find((a) => /macOS.*\.zip$/i.test(a.name)) || assets.find((a) => /\.dmg$/i.test(a.name));
+    } else if (process.platform === 'win32') {
+      picked = assets.find((a) => /Setup.*\.exe$/i.test(a.name)) || assets.find((a) => /\.exe$/i.test(a.name));
+    }
+    const shaAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a.name));
+    const hasUpdate = compareSemver(latest, currentVersion) > 0;
+
+    return {
+      currentVersion,
+      latestVersion: latest,
+      hasUpdate,
+      releaseUrl: json.html_url || `https://github.com/${githubRepo}/releases`,
+      assetName: picked?.name || null,
+      assetUrl: picked?.browser_download_url || null,
+      sha256Url: shaAsset?.browser_download_url || null,
+      notes: json.body || '',
+      status: hasUpdate ? `Yeni sürüm mevcut: v${latest}` : 'Uygulama güncel',
+    };
+  } catch (err) {
+    return {
+      currentVersion,
+      latestVersion: currentVersion,
+      hasUpdate: false,
+      releaseUrl: `https://github.com/${githubRepo}/releases`,
+      status: err.message === 'HTTP 404' ? 'İlk GitHub yayını bekleniyor' : 'Çevrimdışı (yerel mod)',
+    };
+  }
+}
+
+/** Tek tıkla yeni sürümü indirir, SHA-256 doğrulaması yapar ve macOS/Windows üzerinde kurulumu başlatır. */
+export async function installGitHubUpdate(currentVersion, githubRepo = 'oerium/Clean-My-Oer') {
+  const { execFile, spawn } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const os = await import('node:os');
+  const { computeFileSha256 } = await import('./security.mjs');
+  const execFileAsync = promisify(execFile);
+
+  const info = await checkGitHubUpdate(currentVersion, githubRepo);
+  if (!info.hasUpdate || !info.assetUrl || !info.assetName) {
+    return { ok: false, message: info.hasUpdate ? 'Bu işletim sistemi için kurulum dosyası bulunamadı.' : 'Uygulama zaten en güncel sürümde.' };
+  }
+
+  const updateDir = await fsp.mkdtemp(path.join(os.default.tmpdir(), 'oer-update-'));
+  const destPath = path.join(updateDir, path.basename(info.assetName));
+
+  try {
+    await httpsFetch(info.assetUrl, destPath);
+
+    if (info.sha256Url) {
+      try {
+        const { text: sums } = await httpsFetch(info.sha256Url);
+        const line = sums.split(/\r?\n/).find((l) => l.includes(info.assetName));
+        if (line) {
+          const expected = line.trim().split(/\s+/)[0].toLowerCase();
+          const actual = (await computeFileSha256(destPath)).toLowerCase();
+          if (expected.length === 64 && actual !== expected) {
+            await fsp.rm(updateDir, { recursive: true, force: true });
+            return { ok: false, message: 'Güncelleme SHA-256 güvenlik doğrulamasından geçemedi.' };
+          }
+        }
+      } catch {
+        // SHA256SUMS okunamazsa devam edilir
+      }
+    }
+
+    if (process.platform === 'darwin') {
+      if (destPath.endsWith('.zip')) {
+        const extractDir = path.join(updateDir, 'extracted');
+        await fsp.mkdir(extractDir, { recursive: true });
+        await execFileAsync('/usr/bin/ditto', ['-xk', destPath, extractDir], { timeout: 60000 });
+        const entries = await fsp.readdir(extractDir);
+        const appName = entries.find((e) => e.endsWith('.app'));
+        if (!appName) return { ok: false, message: 'İndirilen pakette .app bulunamadı.' };
+        const newApp = path.join(extractDir, appName);
+        const targetApp = path.join('/Applications', appName);
+        try {
+          if (fs.existsSync(targetApp)) await fsp.rm(targetApp, { recursive: true, force: true });
+          await execFileAsync('/usr/bin/ditto', [newApp, targetApp], { timeout: 60000 });
+          spawn('/usr/bin/open', ['-n', targetApp], { detached: true, stdio: 'ignore' }).unref();
+          writeLog('INFO', 'macOS otomatik güncelleme kuruldu', { version: info.latestVersion });
+          return { ok: true, installed: true, version: info.latestVersion, message: `v${info.latestVersion} kuruldu ve yeniden başlatılıyor.` };
+        } catch {
+          spawn('/usr/bin/open', ['-R', newApp], { detached: true, stdio: 'ignore' }).unref();
+          return { ok: true, installed: false, version: info.latestVersion, message: `v${info.latestVersion} indirildi. Finder penceresinden Uygulamalar klasörüne sürükleyin.` };
+        }
+      } else {
+        spawn('/usr/bin/open', [destPath], { detached: true, stdio: 'ignore' }).unref();
+        return { ok: true, installed: false, version: info.latestVersion, message: `v${info.latestVersion} kurulum paketi açıldı.` };
+      }
+    }
+
+    if (process.platform === 'win32') {
+      const args = /Setup/i.test(info.assetName) ? ['/S'] : [];
+      spawn(destPath, args, { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+      writeLog('INFO', 'Windows otomatik güncelleme başlatıldı', { version: info.latestVersion, file: destPath });
+      return { ok: true, installed: true, version: info.latestVersion, message: `v${info.latestVersion} indirildi ve otomatik kurulum başlatıldı.` };
+    }
+
+    return { ok: false, message: 'Bu platformda otomatik kurulum desteklenmiyor.' };
+  } catch (err) {
+    writeLog('ERROR', 'Otomatik güncelleme hatası', { error: err.message });
+    return { ok: false, message: `Güncelleme indirilemedi: ${err.message}` };
+  }
 }

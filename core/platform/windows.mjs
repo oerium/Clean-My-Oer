@@ -154,8 +154,24 @@ export async function getSecurityShields() {
 }
 
 /** Dosya/klasörü Windows Geri Dönüşüm Kutusuna taşır ($env:OER_TARGET_PATH ile %100 güvenli). */
-export async function moveToTrash(targetPath) {
+export async function moveToTrash(targetPath, opts = {}) {
   const abs = path.resolve(targetPath);
+  const lowerAbs = abs.toLowerCase();
+  const isAppDir =
+    lowerAbs.includes('\\program files\\') ||
+    lowerAbs.includes('\\program files (x86)\\') ||
+    lowerAbs.includes('\\appdata\\local\\programs\\');
+
+  if (opts.allowAdminPrompt && isAppDir) {
+    const stopPs = [
+      '$p = $env:OER_TARGET_PATH',
+      'if ($p) {',
+      '  Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue',
+      '}',
+    ].join('\n');
+    await safeExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', stopPs], 6000, { OER_TARGET_PATH: abs });
+  }
+
   const psScript = [
     'Add-Type -AssemblyName Microsoft.VisualBasic',
     '$p = $env:OER_TARGET_PATH',
@@ -167,13 +183,41 @@ export async function moveToTrash(targetPath) {
     '} else { exit 3 }',
   ].join('\n');
 
-  const res = await safeExec(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', psScript],
-    15000,
-    { OER_TARGET_PATH: abs }
-  );
-  if (res.ok) return { ok: true, method: 'recycle-bin' };
+  const res = await safeExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], 15000, { OER_TARGET_PATH: abs });
+  if (res.ok && !fs.existsSync(abs)) return { ok: true, method: 'recycle-bin' };
+
+  if (opts.allowAdminPrompt && isAppDir) {
+    const tmpScript = path.join(os.tmpdir(), `oer_uac_trash_${Date.now()}.ps1`);
+    const escapedLiteral = abs.replaceAll("'", "''");
+    const elevatedBody = [
+      'Add-Type -AssemblyName Microsoft.VisualBasic',
+      `$p = '${escapedLiteral}'`,
+      'Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue',
+      'if (Test-Path -LiteralPath $p -PathType Container) {',
+      "  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+      '} elseif (Test-Path -LiteralPath $p) {',
+      "  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+      '}',
+    ].join('\r\n');
+    try {
+      await fsp.writeFile(tmpScript, elevatedBody, 'utf8');
+      const uacRes = await safeExec(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList @("-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",$env:OER_UAC_SCRIPT)'],
+        45000,
+        { OER_UAC_SCRIPT: tmpScript }
+      );
+      if (uacRes.ok && !fs.existsSync(abs)) return { ok: true, method: 'uac-recycle-bin' };
+      const msg = /canceled|cancelled|iptal/i.test(uacRes.stderr)
+        ? 'Yönetici (UAC) onayı iptal edildi.'
+        : (uacRes.stderr || res.stderr || 'Uygulama kaldırılamadı (yönetici izni gerekli).');
+      writeLog('WARN', 'Windows UAC uygulama kaldırma başarısız', { path: abs, error: msg });
+      return { ok: false, error: msg };
+    } finally {
+      await fsp.rm(tmpScript, { force: true }).catch(() => {});
+    }
+  }
+
   writeLog('WARN', 'Windows Geri Dönüşüm Kutusuna taşınamadı', { path: abs, error: res.stderr });
   return { ok: false, error: res.stderr || 'Geri Dönüşüm Kutusuna taşınamadı' };
 }

@@ -147,6 +147,15 @@ await runTest('ui/index.html içindeki TÜM yan menü butonlarının ui/app.js v
   }
 });
 
+await runTest('macOS ve Windows yönetici onaylı uygulama kaldırma ve otomatik güncelleyici paritesi tam', async () => {
+  const mac = fs.readFileSync(path.join(ROOT_DIR, 'core/platform/macos.mjs'), 'utf8');
+  const win = fs.readFileSync(path.join(ROOT_DIR, 'core/platform/windows.mjs'), 'utf8');
+  const srv = fs.readFileSync(path.join(ROOT_DIR, 'core/server.mjs'), 'utf8');
+  assert.equal(mac.includes('with administrator privileges'), true, 'macOS yönetici onayı eksik');
+  assert.equal(win.includes('-Verb RunAs') && win.includes('Stop-Process'), true, 'Windows UAC yönetici onayı eksik');
+  assert.equal(srv.includes("POST /api/update/install"), true, 'Otomatik güncelleme rotası eksik');
+});
+
 console.log('\n=== 2. ÇEKİRDEK GÜVENLİK & KORUMA TESTLERİ ===');
 
 await runTest('256-bit CSPRNG token üretimi ve sabit zamanlı doğrulama çalışıyor', async () => {

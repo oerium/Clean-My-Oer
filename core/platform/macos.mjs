@@ -170,9 +170,16 @@ export async function getSecurityShields() {
   ];
 }
 
-/** Dosyayı güvenli şekilde macOS Çöp Kutusu'na taşır (Finder / ~/.Trash fallback). */
-export async function moveToTrash(targetPath) {
+/** Dosyayı güvenli şekilde macOS Çöp Kutusu'na taşır (Finder -> ~/.Trash -> /Applications için Yönetici Onayı). */
+export async function moveToTrash(targetPath, opts = {}) {
   const abs = path.resolve(targetPath);
+
+  // /Applications/*.app kaldırılıyorsa önce çalışan uygulamayı nazikçe kapat
+  if (abs.startsWith('/Applications/') && abs.endsWith('.app')) {
+    const appName = path.basename(abs, '.app');
+    await safeExec('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'tell application (item 1 of argv) to quit', '-e', 'end run', appName], 4000);
+  }
+
   const res = await safeExec(
     '/usr/bin/osascript',
     ['-e', 'on run argv', '-e', 'tell application "Finder" to delete POSIX file (item 1 of argv)', '-e', 'end run', abs],
@@ -182,16 +189,40 @@ export async function moveToTrash(targetPath) {
 
   // Finder izni (TCC) yoksa ~/.Trash içine çakışmasız taşı
   const trashDir = path.join(os.homedir(), '.Trash');
+  const base = path.basename(abs);
+  let dest = path.join(trashDir, base);
+  if (fs.existsSync(dest)) {
+    dest = path.join(trashDir, `${Date.now()}_${base}`);
+  }
   try {
     await fsp.mkdir(trashDir, { recursive: true });
-    const base = path.basename(abs);
-    let dest = path.join(trashDir, base);
-    if (fs.existsSync(dest)) {
-      dest = path.join(trashDir, `${Date.now()}_${base}`);
-    }
     await fsp.rename(abs, dest);
     return { ok: true, method: 'local-trash' };
   } catch (err) {
+    // App Store / root sahipli /Applications/*.app için yerel macOS Yönetici Parolası / Touch ID onayıyla Çöp Kutusuna taşı
+    if (opts.allowAdminPrompt && abs.startsWith('/Applications/') && abs.endsWith('.app')) {
+      const adminRes = await safeExec(
+        '/usr/bin/osascript',
+        [
+          '-e', 'on run argv',
+          '-e', 'set srcPath to item 1 of argv',
+          '-e', 'set dstPath to item 2 of argv',
+          '-e', 'do shell script "/bin/mv -f " & quoted form of srcPath & " " & quoted form of dstPath with administrator privileges',
+          '-e', 'end run',
+          abs,
+          dest,
+        ],
+        45000
+      );
+      if (adminRes.ok && !fs.existsSync(abs)) {
+        return { ok: true, method: 'admin-trash' };
+      }
+      const msg = adminRes.stderr?.includes('-128')
+        ? 'Yönetici onayı iptal edildi.'
+        : (adminRes.stderr || err.message);
+      writeLog('WARN', 'Uygulama yönetici onayıyla da kaldırılamadı', { path: abs, error: msg });
+      return { ok: false, error: msg };
+    }
     writeLog('WARN', 'Çöp kutusuna taşınamadı', { path: abs, error: err.message });
     return { ok: false, error: err.message };
   }

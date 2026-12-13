@@ -694,8 +694,16 @@ async function loadApps(tab = 'installed') {
           items: targets,
           confirmLabel: 'Uygulamayı Kaldır',
           onConfirm: async () => {
-            const res = await api('POST /api/clean', { paths: targets.map((x) => x.path), mode: 'trash' });
-            showToast(`${app.name}: ${res.cleanedCount} öğe işlendi (${formatBytes(res.freedBytes)}).`);
+            const res = await api('POST /api/clean', {
+              paths: targets.map((x) => x.path),
+              mode: 'trash',
+              allowAdminPrompt: true,
+            });
+            if (!res.dryRun && res.cleanedCount === 0 && res.skippedCount > 0) {
+              showToast(`${app.name} kaldırılamadı: ${res.skipped?.[0]?.reason || 'Yönetici izni gerekli'}`, 'warn');
+            } else {
+              showToast(`${app.name}: ${res.cleanedCount} öğe kaldırıldı (${formatBytes(res.freedBytes)}).`);
+            }
             await loadApps('installed');
           },
         });
@@ -1226,7 +1234,14 @@ async function loadSettingsView() {
     statusEl.textContent = 'GitHub Releases kontrol ediliyor...';
     const info = await api('GET /api/update/check');
     statusEl.textContent = `Durum: ${info.status} (Mevcut: v${info.currentVersion}, Son: v${info.latestVersion})`;
-    showToast(info.hasUpdate ? `Yeni sürüm mevcut: v${info.latestVersion}` : info.status);
+    if (info.hasUpdate) {
+      showToast(`Yeni sürüm bulundu (v${info.latestVersion}), otomatik indiriliyor...`);
+      const inst = await api('POST /api/update/install');
+      statusEl.textContent = inst.message || info.status;
+      showToast(inst.message || 'Güncelleme tamamlandı', inst.ok ? 'info' : 'warn');
+    } else {
+      showToast(info.status);
+    }
   });
 }
 
@@ -1295,6 +1310,32 @@ async function boot() {
     applyThemeToDocument(settings);
     applyI18nLabels();
     await switchView('smart');
+    // Açılışta arka planda sessiz güncelleme kontrolü (yeni sürüm varsa tek tıkla güncelleme butonu çıkar)
+    setTimeout(async () => {
+      try {
+        const info = await api('GET /api/update/check');
+        if (info?.hasUpdate) {
+          const topRight = document.querySelector('.topbar-right');
+          if (topRight && !document.getElementById('btn-auto-update')) {
+            const btn = document.createElement('button');
+            btn.id = 'btn-auto-update';
+            btn.className = 'btn btn-sm btn-primary';
+            btn.textContent = `⬇ v${info.latestVersion} Güncelle`;
+            btn.addEventListener('click', async () => {
+              btn.disabled = true;
+              btn.textContent = 'İndiriliyor...';
+              const inst = await api('POST /api/update/install');
+              showToast(inst.message || 'Güncelleme başlatıldı', inst.ok ? 'info' : 'warn');
+              if (!inst.ok) { btn.disabled = false; btn.textContent = `⬇ v${info.latestVersion} Güncelle`; }
+            });
+            topRight.prepend(btn);
+            showToast(`Yeni sürüm hazır: v${info.latestVersion} — Üst çubuktan tek tıkla güncelleyebilirsiniz.`);
+          }
+        }
+      } catch {
+        // Çevrimdışıysa sessizce geç
+      }
+    }, 1800);
   } catch (err) {
     renderLoadError(document.getElementById('view-root'), `Uygulama başlatılamadı: ${err.message}`, boot);
   }
