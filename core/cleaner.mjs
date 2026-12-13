@@ -1,9 +1,9 @@
 /**
  * OER Temizlik Robotu v3 — Güvenli Temizleme, Öğütücü (Shredder) ve Güncelleme Kontrolü
  * - Her silme işleminden önce isPathProtectedForDeletion (sistem kökleri + whitelist + kurgu projeleri) denetlenir.
- * - Varsayılan silme kipi: Çöp Kutusu (geri alınabilir).
+ * - Önbellek/log ana klasörlerinin kendisi ASLA silinmez; içindeki alt öğeler tek tek güvenle temizlenir.
+ * - Varsayılan silme kipi: Çöp Kutusu (geri alınabilir). Önbellek/log öğelerinde macOS TCC engeli çıkarsa güvenli doğrudan silme yedeği devreye girer.
  * - Simülasyon (Dry-Run) modu açıksa hiçbir dosya silinmez; önizleme raporu döner.
- * - Shredder: Veri bloklarını sıfırlarla ezer, ardından dosyayı kaldırır.
  */
 
 import fs from 'node:fs';
@@ -15,6 +15,53 @@ import { isPathProtectedForDeletion } from './security.mjs';
 import { loadSettings } from './settings.mjs';
 import { writeLog } from './logger.mjs';
 import { measurePath } from './scanners.mjs';
+
+/** Verilen yolun kendisi değil içeriği temizlenmesi gereken bir önbellek/log ana klasörü olup olmadığını kontrol eder. */
+function isContainerTargetDir(absPath) {
+  const targets = platform.getScanTargets();
+  const containerLists = [
+    ...(targets.junk || []),
+    ...(targets.creative || []),
+    ...(targets.mail || []),
+  ];
+  const norm = process.platform === 'win32' ? absPath.toLowerCase() : absPath;
+  return containerLists.some((t) => {
+    const tp = path.resolve(t.path);
+    return (process.platform === 'win32' ? tp.toLowerCase() : tp) === norm;
+  });
+}
+
+/** Verilen yolun önbellek/log/temp ağacı içinde olup olmadığını döner (TCC yedeği yalnızca bunlar için kullanılır). */
+function isSafeCacheOrLogDescendant(absPath) {
+  const targets = platform.getScanTargets();
+  const safeRoots = [
+    ...(targets.junk || []),
+    ...(targets.creative || []),
+    ...(targets.mail || []),
+  ].filter((t) => t.safe).map((t) => path.resolve(t.path));
+
+  const norm = process.platform === 'win32' ? absPath.toLowerCase() : absPath;
+  return safeRoots.some((r) => {
+    const nr = process.platform === 'win32' ? r.toLowerCase() : r;
+    return norm === nr || norm.startsWith(nr + path.sep);
+  });
+}
+
+/** Tek bir dosya veya alt klasörü siler (Çöp Kutusu veya kalıcı; güvenli önbelleklerde TCC yedeğiyle). */
+async function deleteSingleItem(abs, { mode, allowCacheDirectFallback }) {
+  if (mode === 'trash') {
+    const tr = await platform.moveToTrash(abs);
+    if (tr.ok) return { ok: true, method: tr.method };
+    if (!allowCacheDirectFallback) {
+      return { ok: false, error: tr.error || 'Çöp kutusuna taşınamadı' };
+    }
+    // Önbellek/log alt öğesi macOS TCC / Finder engeline takıldıysa doğrudan silme yedeği
+    await fsp.rm(abs, { recursive: true, force: true });
+    return { ok: true, method: 'cache-direct-fallback' };
+  }
+  await fsp.rm(abs, { recursive: true, force: true });
+  return { ok: true, method: 'permanent' };
+}
 
 /** Seçilen yolları güvenli biçimde siler (veya Dry-Run simülasyonu yapar). */
 export async function cleanPaths(paths = [], options = {}) {
@@ -34,10 +81,40 @@ export async function cleanPaths(paths = [], options = {}) {
 
   if (!Array.isArray(paths) || paths.length === 0) return results;
 
+  // Önbellek ana klasörü seçildiyse kendisini değil içindeki alt öğeleri genişlet
+  const expandedTargets = [];
+  const seen = new Set();
+
   for (const rawPath of paths) {
     if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
     const abs = path.resolve(rawPath);
 
+    if (fs.existsSync(abs) && isContainerTargetDir(abs)) {
+      try {
+        const st = await fsp.lstat(abs);
+        if (st.isDirectory()) {
+          const entries = await fsp.readdir(abs);
+          for (const name of entries) {
+            const child = path.join(abs, name);
+            if (!seen.has(child)) {
+              seen.add(child);
+              expandedTargets.push(child);
+            }
+          }
+          continue;
+        }
+      } catch {
+        // Alt öğeler okunamazsa normal akışa bırak
+      }
+    }
+
+    if (!seen.has(abs)) {
+      seen.add(abs);
+      expandedTargets.push(abs);
+    }
+  }
+
+  for (const abs of expandedTargets) {
     const guard = isPathProtectedForDeletion(abs, settings.whitelist);
     if (guard.protected) {
       results.skippedCount++;
@@ -62,20 +139,19 @@ export async function cleanPaths(paths = [], options = {}) {
     }
 
     try {
-      if (mode === 'trash') {
-        const tr = await platform.moveToTrash(abs);
-        if (!tr.ok) {
-          results.skippedCount++;
-          results.skipped.push({ path: abs, reason: tr.error || 'Çöp kutusuna taşınamadı' });
-          continue;
-        }
-      } else {
-        await fsp.rm(abs, { recursive: true, force: true });
+      const del = await deleteSingleItem(abs, {
+        mode,
+        allowCacheDirectFallback: isSafeCacheOrLogDescendant(abs),
+      });
+      if (!del.ok) {
+        results.skippedCount++;
+        results.skipped.push({ path: abs, reason: del.error });
+        continue;
       }
       results.cleanedCount++;
       results.freedBytes += m.bytes;
       results.cleaned.push({ path: abs, bytes: m.bytes, simulated: false });
-      writeLog('INFO', 'Öğe temizlendi', { path: abs, bytes: m.bytes, mode });
+      writeLog('INFO', 'Öğe temizlendi', { path: abs, bytes: m.bytes, mode: del.method });
     } catch (err) {
       results.skippedCount++;
       results.skipped.push({ path: abs, reason: err.message });

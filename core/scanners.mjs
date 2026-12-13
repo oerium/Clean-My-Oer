@@ -320,6 +320,97 @@ export async function scanApps() {
   return { apps, totalBytes };
 }
 
+/** Daha önce silinmiş uygulamaların geride bıraktığı yetim atıkları (Orphaned Leftovers) tarar. */
+export async function scanOrphanedLeftovers() {
+  const settings = loadSettings();
+  const targets = platform.getScanTargets();
+  const home = os.homedir();
+
+  const installedTokens = new Set();
+  const appRoots = process.platform === 'darwin'
+    ? ['/Applications', '/System/Applications', path.join(home, 'Applications')]
+    : [targets.appsDir, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean);
+
+  for (const dir of appRoots) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const entries = await fsp.readdir(dir);
+      for (const name of entries) {
+        const clean = name.replace(/\.app$/i, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (clean.length >= 3) installedTokens.add(clean);
+      }
+    } catch {
+      // Erişim yok
+    }
+  }
+
+  const systemSafeList = [
+    'apple', 'comapple', 'icloud', 'clouddocs', 'crashreporter', 'mobilesync', 'syncservices',
+    'dock', 'finder', 'knowledge', 'addressbook', 'callhistory', 'calendars', 'contacts',
+    'mail', 'messages', 'safari', 'spotlight', 'terminal', 'xcode', 'google', 'adobe',
+    'microsoft', 'mozilla', 'homebrew', 'node', 'npm', 'pip', 'python', 'swift', 'oer',
+    'temizlikrobotu', 'cleanmyoer', 'gemini', 'antigravity', 'system', 'sharedfilelist',
+    'cef', 'crashpad', 'metadata', 'fonts', 'audio', 'quicklook', 'windows', 'temp',
+  ];
+
+  const scanDirs = process.platform === 'darwin'
+    ? [
+        { label: 'Application Support', path: path.join(home, 'Library', 'Application Support') },
+        { label: 'Caches', path: path.join(home, 'Library', 'Caches') },
+        { label: 'Preferences', path: path.join(home, 'Library', 'Preferences') },
+        { label: 'Containers', path: path.join(home, 'Library', 'Containers') },
+      ]
+    : (targets.appSupportDirs || []).map((p) => ({ label: path.basename(p), path: p }));
+
+  const leftovers = [];
+  let totalBytes = 0;
+
+  for (const dirInfo of scanDirs) {
+    if (!fs.existsSync(dirInfo.path)) continue;
+    try {
+      const entries = await fsp.readdir(dirInfo.path, { withFileTypes: true });
+      for (const e of entries.slice(0, 180)) {
+        if (e.name.startsWith('.')) continue;
+        const lower = e.name.toLowerCase();
+        if (lower.startsWith('com.apple.') || lower.startsWith('group.com.apple.')) continue;
+
+        const norm = lower.replace(/\.plist$/i, '').replace(/[^a-z0-9]/g, '');
+        if (norm.length < 4) continue;
+        if (systemSafeList.some((s) => norm.includes(s))) continue;
+
+        let isInstalled = false;
+        for (const tok of installedTokens) {
+          if (norm.includes(tok) || tok.includes(norm)) {
+            isInstalled = true;
+            break;
+          }
+        }
+        if (isInstalled) continue;
+
+        const fullPath = path.join(dirInfo.path, e.name);
+        if (isPathProtectedForDeletion(fullPath, settings.whitelist).protected) continue;
+
+        const m = await measurePath(fullPath, { maxDepth: 3, maxEntries: 300 });
+        if (m.bytes <= 0) continue;
+
+        totalBytes += m.bytes;
+        leftovers.push({
+          name: e.name,
+          path: fullPath,
+          location: dirInfo.label,
+          bytes: m.bytes,
+          isDir: e.isDirectory(),
+        });
+      }
+    } catch {
+      // Erişim yok
+    }
+  }
+
+  leftovers.sort((a, b) => b.bytes - a.bytes);
+  return { totalBytes, count: leftovers.length, items: leftovers.slice(0, 80) };
+}
+
 /** Eklentiler (Adobe CEP, VST3, AU, QuickLook). */
 export async function scanExtensions() {
   const dirs = platform.getScanTargets().extensionsDirs || [];

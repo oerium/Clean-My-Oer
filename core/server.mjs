@@ -34,6 +34,7 @@ import {
   scanTrash,
   scanSecurity,
   scanApps,
+  scanOrphanedLeftovers,
   scanExtensions,
   scanSpaceLens,
   scanLargeAndDuplicates,
@@ -138,6 +139,8 @@ export async function dispatchApi(route, payload = {}, query = {}) {
       return scanSecurity();
     case 'GET /api/scan/apps':
       return scanApps();
+    case 'GET /api/scan/leftovers':
+      return scanOrphanedLeftovers();
     case 'GET /api/scan/extensions':
       return scanExtensions();
     case 'GET /api/drives':

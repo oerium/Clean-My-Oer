@@ -575,16 +575,83 @@ async function loadMaintenance() {
   });
 }
 
-async function loadApps() {
+async function loadApps(tab = 'installed') {
   const root = document.getElementById('view-root');
-  renderLoading(root, 'Uygulamalar ve ilişkili kalıntı klasörleri taranıyor...');
+  renderLoading(
+    root,
+    tab === 'leftovers'
+      ? 'Daha önce silinmiş uygulamaların geride bıraktığı yetim atıklar taranıyor...'
+      : 'Uygulamalar ve ilişkili kalıntı klasörleri taranıyor...'
+  );
   try {
+    if (tab === 'leftovers') {
+      const data = await api('GET /api/scan/leftovers');
+      const items = data.items || [];
+      root.innerHTML = `
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h2 style="margin:0 0 4px 0;font-size:18px;">Uygulama Kaldırıcı &amp; Silinmiş Uygulama Atıkları</h2>
+            <div style="color:var(--muted);font-size:13px;">Sistem ve kurulu uygulamalar korunarak tespit edilen yetim atık: <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong> (${items.length} öğe)</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-sm" id="tab-installed">Kurulu Uygulamalar</button>
+            <button class="btn btn-sm btn-primary" id="tab-leftovers">Silinmiş Uygulama Atıkları</button>
+            <button class="btn btn-sm btn-danger" id="btn-clean-leftovers" ${items.length === 0 ? 'disabled' : ''}>Seçilen Atıkları Temizle</button>
+          </div>
+        </div>
+        <div class="item-list">
+          ${items.length === 0
+            ? '<div class="card" style="color:var(--muted);text-align:center;">Silinmiş uygulamalardan kalan yetim atık tespit edilmedi.</div>'
+            : items.map((it) => `
+                <label class="item-row">
+                  <div class="item-left">
+                    <input type="checkbox" class="leftover-check" data-path="${escapeHtml(it.path)}" data-bytes="${it.bytes}" />
+                    <div style="min-width:0;">
+                      <div class="item-name">${escapeHtml(it.name)} <span class="pill">${escapeHtml(it.location)}</span></div>
+                      <div class="item-path">${escapeHtml(it.path)}</div>
+                    </div>
+                  </div>
+                  <div class="item-size">${formatBytes(it.bytes)}</div>
+                </label>
+              `).join('')}
+        </div>
+      `;
+      root.querySelector('#tab-installed')?.addEventListener('click', () => loadApps('installed'));
+      root.querySelector('#tab-leftovers')?.addEventListener('click', () => loadApps('leftovers'));
+      root.querySelector('#btn-clean-leftovers')?.addEventListener('click', () => {
+        const checked = Array.from(root.querySelectorAll('.leftover-check:checked')).map((el) => ({
+          path: el.dataset.path,
+          bytes: Number(el.dataset.bytes || 0),
+        }));
+        if (!checked.length) return showToast('Önce temizlenecek atıkları seçin.', 'warn');
+        openConfirmModal({
+          title: 'Silinmiş Uygulama Atıklarını Temizle',
+          description: `Seçili ${checked.length} yetim kalıntı öğesi işlenecek.`,
+          items: checked,
+          confirmLabel: 'Atıkları Temizle',
+          onConfirm: async () => {
+            const res = await api('POST /api/clean', { paths: checked.map((c) => c.path) });
+            const skipMsg = res.skippedCount > 0 ? ` (${res.skippedCount} kilitli öğe atlandı)` : '';
+            showToast(`${res.cleanedCount} atık temizlendi — ${formatBytes(res.freedBytes)} açıldı${skipMsg}.`);
+            await loadApps('leftovers');
+          },
+        });
+      });
+      return;
+    }
+
     const data = await api('GET /api/scan/apps');
     const apps = data.apps || [];
     root.innerHTML = `
-      <div class="card" style="margin-bottom:16px;">
-        <h2 style="margin:0 0 4px 0;font-size:18px;">Uygulama Kaldırıcı (Derin Kalıntı Avcısı)</h2>
-        <div style="color:var(--muted);font-size:13px;">Pearcleaner / AppCleaner mantığıyla her uygulamanın geride bıraktığı Caches, Preferences ve Application Support klasörlerini birlikte gösterir.</div>
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
+        <div>
+          <h2 style="margin:0 0 4px 0;font-size:18px;">Uygulama Kaldırıcı (Derin Kalıntı Avcısı)</h2>
+          <div style="color:var(--muted);font-size:13px;">Kurulu uygulamaları kalıntılarıyla kaldırın veya daha önce silinen uygulamaların bıraktığı yetim atıkları tarayın.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-primary" id="tab-installed">Kurulu Uygulamalar</button>
+          <button class="btn btn-sm" id="tab-leftovers">Silinmiş Uygulama Atıkları</button>
+        </div>
       </div>
       <div class="item-list">
         ${apps.length === 0
@@ -603,6 +670,8 @@ async function loadApps() {
             `).join('')}
       </div>
     `;
+    root.querySelector('#tab-installed')?.addEventListener('click', () => loadApps('installed'));
+    root.querySelector('#tab-leftovers')?.addEventListener('click', () => loadApps('leftovers'));
     root.querySelectorAll('.app-uninst').forEach((btn) => {
       btn.addEventListener('click', () => {
         const app = apps[Number(btn.dataset.idx)];
@@ -616,13 +685,13 @@ async function loadApps() {
           onConfirm: async () => {
             const res = await api('POST /api/clean', { paths: targets.map((x) => x.path), mode: 'trash' });
             showToast(`${app.name}: ${res.cleanedCount} öğe işlendi (${formatBytes(res.freedBytes)}).`);
-            await loadApps();
+            await loadApps('installed');
           },
         });
       });
     });
   } catch (err) {
-    renderLoadError(root, err.message, loadApps);
+    renderLoadError(root, err.message, () => loadApps(tab));
   }
 }
 
