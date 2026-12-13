@@ -1211,15 +1211,11 @@ async function loadSettingsView() {
 
   root.querySelector('#btn-export-logs')?.addEventListener('click', async () => {
     try {
-      const logData = await api('GET /api/logs');
-      const blob = new Blob([logData.content || 'Henüz log kaydı yok.'], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'oer-temizlik-robotu-logs.txt';
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast(`${logData.lineCount} satır log dışa aktarıldı.`);
+      const res = await api('POST /api/logs/export');
+      showToast(`${res.lineCount} satır log kaydedildi: ${res.filePath}`);
+      if (res.filePath) {
+        await api('POST /api/reveal', { path: res.filePath }).catch(() => {});
+      }
     } catch (err) {
       showToast(err.message, 'error');
     }

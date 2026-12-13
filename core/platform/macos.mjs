@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { writeLog } from '../logger.mjs';
 
@@ -289,12 +289,15 @@ export async function toggleStartupItem(itemPath, enable) {
   }
   if (!fs.existsSync(abs)) return { ok: false, error: 'Başlangıç öğesi bulunamadı.' };
 
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   if (enable && abs.endsWith('.plist.disabled')) {
     const nextPath = abs.slice(0, -'.disabled'.length);
     await fsp.rename(abs, nextPath);
+    if (uid !== null) await safeExec('/bin/launchctl', ['bootstrap', `gui/${uid}`, nextPath], 5000);
     return { ok: true, path: nextPath, enabled: true };
   }
   if (!enable && abs.endsWith('.plist')) {
+    if (uid !== null) await safeExec('/bin/launchctl', ['bootout', `gui/${uid}`, abs], 5000);
     const nextPath = `${abs}.disabled`;
     await fsp.rename(abs, nextPath);
     return { ok: true, path: nextPath, enabled: false };
@@ -323,8 +326,20 @@ export async function runMaintenanceTask(taskId) {
       return { ok: r.ok, message: r.ok ? 'Kullanıcı yazı tipi (Font) önbelleği temizlendi.' : r.stderr };
     }
     case 'clipboard': {
+      const pbOk = await new Promise((resolve) => {
+        try {
+          const p = spawn('/usr/bin/pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+          const timer = setTimeout(() => { try { p.kill(); } catch {} resolve(false); }, 3000);
+          p.on('error', () => { clearTimeout(timer); resolve(false); });
+          p.on('close', (code) => { clearTimeout(timer); resolve(code === 0); });
+          p.stdin.end('');
+        } catch {
+          resolve(false);
+        }
+      });
+      if (pbOk) return { ok: true, message: 'Sistem panosu temizlendi.' };
       const r = await safeExec('/usr/bin/osascript', ['-e', 'set the clipboard to ""'], 4000);
-      return { ok: r.ok, message: r.ok ? 'Sistem panosu temizlendi.' : r.stderr };
+      return { ok: r.ok, message: r.ok ? 'Sistem panosu temizlendi.' : 'Pano temizlenemedi (macOS gizlilik izni gerekli).' };
     }
     case 'spotlight_status': {
       const r = await safeExec('/usr/bin/mdutil', ['-s', '/'], 5000);
@@ -355,8 +370,8 @@ export async function listDrivesAndCloud() {
           if (lines.length >= 2) {
             const cols = lines[1].trim().split(/\s+/);
             total = Number(cols[1] || 0) * 1024;
-            used = Number(cols[2] || 0) * 1024;
             free = Number(cols[3] || 0) * 1024;
+            used = Math.max(0, total - free);
           }
         }
         drives.push({ name: v, path: fullPath, total, used, free, percent: total > 0 ? Math.round((used / total) * 100) : 0 });

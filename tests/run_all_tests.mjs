@@ -134,6 +134,19 @@ await runTest('assets/AppIcon.ico geçerli çoklu çözünürlüklü (en az 4 ka
   assert.equal(frameCount >= 4, true, `ICO içinde en az 4 çözünürlük olmalı, bulunan: ${frameCount}`);
 });
 
+await runTest('ui/index.html içindeki TÜM yan menü butonlarının ui/app.js ve i18n.js (TR+EN) karşılığı mevcut', async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'ui/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'ui/app.js'), 'utf8');
+  const { I18N } = await import('../ui/i18n.js');
+  const views = [...html.matchAll(/data-view="([a-z0-9_-]+)"/g)].map((m) => m[1]);
+  assert.equal(views.length >= 16, true, 'En az 16 menü görünümü olmalı');
+  for (const v of views) {
+    assert.equal(appJs.includes(`case '${v}':`), true, `ui/app.js içinde eksik görünüm: ${v}`);
+    assert.equal(Boolean(I18N.tr.nav[v]), true, `I18N.tr.nav eksik: ${v}`);
+    assert.equal(Boolean(I18N.en.nav[v]), true, `I18N.en.nav eksik: ${v}`);
+  }
+});
+
 console.log('\n=== 2. ÇEKİRDEK GÜVENLİK & KORUMA TESTLERİ ===');
 
 await runTest('256-bit CSPRNG token üretimi ve sabit zamanlı doğrulama çalışıyor', async () => {
@@ -235,6 +248,36 @@ try {
           '-NoProfile', '-NonInteractive', '-Command',
           `Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '${testKey}' -ErrorAction SilentlyContinue; Remove-ItemProperty -Path 'HKCU:\\Software\\OER\\TemizlikRobotu\\DisabledRun' -Name '${testKey}' -ErrorAction SilentlyContinue`,
         ]);
+      }
+    });
+  }
+
+  if (process.platform === 'darwin') {
+    await runTest('macOS canlı test: Çöp Kutusu (mode: trash) gerçek dosyayı taşıyor ve Log dışa aktarma gerçek dosya yazıyor', async () => {
+      const { dispatchApi } = await import('../core/server.mjs');
+      const fTrash = path.join(sandboxDir, 'mac_trash_test.tmp');
+      await fsp.writeFile(fTrash, Buffer.alloc(4096, 69));
+      const tRes = await cleanPaths([fTrash], { dryRun: false, mode: 'trash' });
+      assert.equal(tRes.cleanedCount, 1, `macOS Çöp Kutusu taşıyamadı: ${JSON.stringify(tRes.skipped)}`);
+      assert.equal(fs.existsSync(fTrash), false, 'Dosya Çöp Kutusuna taşınmadı');
+
+      const exp = await dispatchApi('POST /api/logs/export');
+      assert.equal(exp.ok, true, 'Log dışa aktarma başarısız');
+      assert.equal(fs.existsSync(exp.filePath), true, 'Dışa aktarılan log dosyası oluşmadı');
+      await fsp.rm(exp.filePath, { force: true }).catch(() => {});
+    });
+
+    await runTest('macOS canlı test: Sistem istatistikleri, 4 güvenlik kalkanı ve bakım görevleri çalışıyor', async () => {
+      const { dispatchApi } = await import('../core/server.mjs');
+      const stats = await dispatchApi('GET /api/stats');
+      assert.equal(stats.diskTotal > 0 && stats.memTotal > 0, true, 'macOS disk/RAM ölçümü başarısız');
+
+      const sec = await dispatchApi('GET /api/scan/security');
+      assert.equal(sec.shields.length, 4, '4 macOS güvenlik kalkanı (SIP/Gatekeeper/FileVault/Firewall) dönmeli');
+
+      for (const taskId of ['dns', 'quicklook', 'fontcache', 'spotlight_status']) {
+        const m = await dispatchApi('POST /api/maintenance/run', { taskId });
+        assert.equal(m.ok, true, `macOS bakım görevi başarısız (${taskId}): ${m.message}`);
       }
     });
   }
@@ -357,7 +400,8 @@ try {
     const rMeta = await mockHttp({ reqPath: '/api/meta', headers: h });
     assert.equal(rMeta.status, 200);
     const meta = JSON.parse(rMeta.text);
-    assert.equal(meta.version, '3.0.0');
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
+    assert.equal(meta.version, manifest.version);
 
     const rStats = await mockHttp({ reqPath: '/api/stats', headers: h });
     assert.equal(rStats.status, 200);

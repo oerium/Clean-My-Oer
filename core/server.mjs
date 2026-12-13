@@ -16,6 +16,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
   generateSessionToken,
@@ -121,6 +122,16 @@ export async function dispatchApi(route, payload = {}, query = {}) {
       return saveSettings(payload);
     case 'GET /api/logs':
       return readRecentLogs(300);
+    case 'POST /api/logs/export': {
+      const logData = readRecentLogs(500);
+      const outDir = fs.existsSync(path.join(os.homedir(), 'Downloads'))
+        ? path.join(os.homedir(), 'Downloads')
+        : os.tmpdir();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const filePath = path.join(outDir, `oer-temizlik-robotu-logs-${stamp}.txt`);
+      fs.writeFileSync(filePath, logData.content || 'Henüz log kaydı yok.\n', 'utf8');
+      return { ok: true, filePath, lineCount: logData.lineCount };
+    }
     case 'GET /api/scan/smart':
       return scanSmartCare();
     case 'GET /api/scan/junk':
