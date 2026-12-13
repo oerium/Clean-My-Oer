@@ -43,7 +43,11 @@
 | Video Kurgu Koruması | `.prproj`/`.aep`/`.drp` kilitli | Genel tarama | Yok | Yok |
 | Tema & Renk Stüdyosu | 6 Tema + Canlı Renk Seçici | Sabit | Klasik sistem UI | Sabit |
 
-## Kurulum
+## İndirme ve Kurulum
+
+> **`.dmg` ve `.exe` dosyaları nerede?** Kuruluma hazır dosyalar sağ sütundaki **[Releases → Latest → Assets](../../releases/latest)** bölümündedir — yeşil `<> Code → Download ZIP` butonunda **değildir** (orası sadece kaynak kodu indirir).
+
+![Clean My OER .dmg ve .exe Dosyaları Nerede](docs/kurulum/indir-nerede-tr.svg)
 
 ### macOS (`.dmg` / `.zip`)
 ![macOS Kurulum Rehberi](docs/kurulum/macos-kurulum.svg)

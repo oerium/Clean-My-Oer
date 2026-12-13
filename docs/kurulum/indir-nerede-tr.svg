@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 460" width="920" height="460" role="img" aria-label="Clean My OER .dmg ve .exe dosyaları nereden indirilir">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="920" height="460" rx="18" fill="url(#bg)" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="42" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">.dmg (macOS) ve .exe (Windows) Dosyaları Nerede?</text>
+  <text x="32" y="65" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="13">Kuruluma hazır dosyalar yeşil Code butonunda DEĞİL, sağdaki Releases → Assets bölümündedir.</text>
+
+  <!-- Mock Repo Frame -->
+  <rect x="32" y="84" width="856" height="170" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+
+  <!-- Mock Repo Top Tabs -->
+  <rect x="32" y="84" width="856" height="36" rx="12" fill="#0d1117"/>
+  <rect x="32" y="108" width="856" height="12" fill="#0d1117"/>
+  <line x1="32" y1="120" x2="888" y2="120" stroke="#30363d" stroke-width="1"/>
+  <text x="52" y="107" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12" font-weight="600">&lt;&gt; Code</text>
+  <rect x="48" y="118" width="56" height="2" fill="#f78166"/>
+  <text x="128" y="107" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Issues</text>
+  <text x="190" y="107" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Actions</text>
+
+  <!-- Left Code Area (WRONG WAY) -->
+  <rect x="52" y="136" width="540" height="102" rx="8" fill="#0d1117" stroke="#21262d" stroke-width="1"/>
+  <text x="70" y="160" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">📁 core/   📁 macos/   📁 windows/   📄 README.md</text>
+
+  <!-- Green Code button crossed out -->
+  <rect x="466" y="142" width="110" height="30" rx="6" fill="#238636" opacity="0.45"/>
+  <text x="486" y="161" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12" font-weight="600">&lt;&gt; Code ▾</text>
+  <line x1="462" y1="138" x2="580" y2="176" stroke="#f85149" stroke-width="3" stroke-linecap="round"/>
+  <line x1="580" y1="138" x2="462" y2="176" stroke="#f85149" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Red warning pill -->
+  <rect x="70" y="186" width="504" height="38" rx="8" fill="#3d1418" stroke="#f85149" stroke-width="1"/>
+  <text x="86" y="210" fill="#ffa198" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5" font-weight="600">✕ Buradan "Download ZIP" demeyin — sadece geliştirici kaynak kodu iner.</text>
+
+  <!-- Right Sidebar (RIGHT WAY) -->
+  <rect x="612" y="134" width="256" height="106" rx="10" fill="#0d2820" stroke="#10b981" stroke-width="2" filter="url(#glow)"/>
+  <rect x="626" y="146" width="84" height="20" rx="10" fill="#10b981"/>
+  <text x="640" y="160" fill="#052e16" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" font-weight="800">ADIM 1</text>
+  <text x="626" y="190" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="700">Releases</text>
+  <rect x="706" y="175" width="54" height="20" rx="10" fill="#1f6feb"/>
+  <text x="716" y="189" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" font-weight="600">Latest</text>
+  <text x="626" y="214" fill="#a7f3d0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Sağ sütundaki "Releases" bölümüne</text>
+  <text x="626" y="230" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5">tıklayın (veya aşağıdaki linki açın)</text>
+
+  <!-- Connector Arrow -->
+  <path d="M 740 242 L 740 274 L 460 274 L 460 290" fill="none" stroke="#10b981" stroke-width="2.5" stroke-dasharray="6,4"/>
+  <polygon points="452,286 468,286 460,298" fill="#10b981"/>
+
+  <!-- STEP 2: Assets Panel -->
+  <rect x="32" y="298" width="856" height="136" rx="12" fill="#161b22" stroke="#10b981" stroke-width="1.5"/>
+  <rect x="50" y="312" width="76" height="20" rx="10" fill="url(#emeraldGrad)"/>
+  <text x="64" y="326" fill="#052e16" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" font-weight="800">ADIM 2</text>
+  <text x="138" y="327" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="700">"Assets" başlığına inip sisteminize uygun dosyayı indirin:</text>
+
+  <!-- macOS Card -->
+  <rect x="50" y="344" width="398" height="72" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.2"/>
+  <rect x="64" y="356" width="64" height="22" rx="6" fill="#1f2937"/>
+  <text x="76" y="371" fill="#e5e7eb" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="700">macOS</text>
+  <text x="138" y="371" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">...macOS-arm64.dmg</text>
+  <text x="64" y="399" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5">.dmg dosyasına çift tıklayıp Uygulamalar klasörüne sürükleyin.</text>
+
+  <!-- Windows Card -->
+  <rect x="468" y="344" width="402" height="72" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.2"/>
+  <rect x="482" y="356" width="76" height="22" rx="6" fill="#1e3a5f"/>
+  <text x="494" y="371" fill="#93c5fd" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="700">Windows</text>
+  <text x="568" y="371" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">...Setup.exe / Portable.exe</text>
+  <text x="482" y="399" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5">Setup.exe normal kurar; Portable.exe kurulumsuz direkt açılır.</text>
+</svg>

@@ -43,7 +43,11 @@ A **100% local, open-source, security-first** system cleaner, interactive **Spac
 | Video Project Guard | `.prproj`/`.aep`/`.drp` locked | General scan | None | None |
 | Theme & Color Studio | 6 Themes + Custom Colors | Fixed | Classic OS UI | Fixed |
 
-## Installation
+## Download & Installation
+
+> **Where are the `.dmg` and `.exe` files?** Ready-to-run installers are under **[Releases → Latest → Assets](../../releases/latest)** on the right sidebar — **not** inside the green `<> Code → Download ZIP` button (which only contains source code).
+
+![Where to Download Clean My OER (.dmg and .exe)](docs/kurulum/indir-nerede-en.svg)
 
 ### macOS (`.dmg` / `.zip`)
 ![macOS Setup](docs/kurulum/macos-kurulum.svg)
