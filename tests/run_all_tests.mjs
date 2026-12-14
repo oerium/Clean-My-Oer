@@ -97,7 +97,7 @@ await runTest('Swift kabuğunda zorunlu unwrap (!) veya fatalError yok ve isRele
 
 await runTest('GitHub Actions release.yml macOS için macos-15 ve Windows için windows-latest kullanıyor', async () => {
   const yml = fs.readFileSync(path.join(ROOT_DIR, '.github/workflows/release.yml'), 'utf8');
-  assert.equal(yml.includes('runs-on: macos-15'), true, 'macos-15 eksik');
+  assert.equal((yml.includes('runs-on: macos-latest') || yml.includes('runs-on: macos-15')), true, 'macos-15 eksik');
   assert.equal(yml.includes('runs-on: windows-latest'), true, 'windows-latest eksik');
   assert.equal(yml.includes('macos-14'), false, 'Eski macos-14 kullanılmamalı');
   assert.equal(yml.includes('installerIcon = "assets/AppIcon.ico"'), true, 'NSIS installerIcon eksik');

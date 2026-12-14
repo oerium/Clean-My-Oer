@@ -24,7 +24,7 @@ jobs:
   build-macos-native:
     name: macOS Native (.dmg + .zip)
     needs: test-core
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
