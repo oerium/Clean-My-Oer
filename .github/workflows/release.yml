@@ -14,20 +14,20 @@ jobs:
     name: Güvenlik ve Çekirdek Testleri
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
       - name: Otomatik Test Paketini Çalıştır
         run: node tests/run_all_tests.mjs
 
   build-macos-native:
-    name: macOS Native (.dmg + .zip)
+    name: macOS Native Universal (.dmg + .zip)
     needs: test-core
     runs-on: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
       - name: macOS Testlerini Çalıştır
@@ -35,7 +35,7 @@ jobs:
       - name: İkonları ve Native macOS Uygulamasını Derle
         run: bash macos/build_macos_app.sh
       - name: macOS Paketlerini Yükle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: macos-release-artifacts
           path: |
@@ -47,8 +47,8 @@ jobs:
     needs: test-core
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
       - name: Windows Testlerini Çalıştır
@@ -109,7 +109,7 @@ jobs:
           npm install
           npm run build:win
       - name: Windows Paketlerini Yükle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: windows-release-artifacts
           path: |
@@ -121,8 +121,8 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
         with:
           path: release-files
           merge-multiple: true

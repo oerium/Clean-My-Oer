@@ -20,12 +20,27 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources/app"
 
-# 3. Native Swift/WKWebView ikilisini derle
-swiftc -O \
+# 3. Native Swift/WKWebView Universal ikilisini derle (Apple Silicon + Intel)
+TMP_BIN_DIR="$DIST_DIR/_bin_tmp"
+rm -rf "$TMP_BIN_DIR"
+mkdir -p "$TMP_BIN_DIR"
+
+swiftc -O -target arm64-apple-macos14.0 \
   -framework Cocoa \
   -framework WebKit \
   "$ROOT_DIR/macos/OERTemizlikRobotu.swift" \
-  -o "$APP_BUNDLE/Contents/MacOS/OERTemizlikRobotu"
+  -o "$TMP_BIN_DIR/OERTemizlikRobotu-arm64"
+
+swiftc -O -target x86_64-apple-macos14.0 \
+  -framework Cocoa \
+  -framework WebKit \
+  "$ROOT_DIR/macos/OERTemizlikRobotu.swift" \
+  -o "$TMP_BIN_DIR/OERTemizlikRobotu-x86_64"
+
+lipo -create -output "$APP_BUNDLE/Contents/MacOS/OERTemizlikRobotu" \
+  "$TMP_BIN_DIR/OERTemizlikRobotu-arm64" \
+  "$TMP_BIN_DIR/OERTemizlikRobotu-x86_64"
+rm -rf "$TMP_BIN_DIR"
 
 # 4. Çekirdek ve arayüz dosyalarını .app içine kopyala (özel not yok, sadece çalışma dosyaları)
 cp -R "$ROOT_DIR/core" "$APP_BUNDLE/Contents/Resources/app/core"
@@ -71,10 +86,9 @@ EOF
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
-# 7. .zip ve .dmg paketlerini üret
-ARCH="$(uname -m)"
-ZIP_OUT="$DIST_DIR/OER-Temizlik-Robotu-${VERSION}-macOS-${ARCH}.zip"
-DMG_OUT="$DIST_DIR/OER-Temizlik-Robotu-${VERSION}-macOS-${ARCH}.dmg"
+# 7. .zip ve .dmg paketlerini üret (Universal)
+ZIP_OUT="$DIST_DIR/OER-Temizlik-Robotu-${VERSION}-macOS-Universal.zip"
+DMG_OUT="$DIST_DIR/OER-Temizlik-Robotu-${VERSION}-macOS-Universal.dmg"
 rm -f "$ZIP_OUT" "$DMG_OUT"
 
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_OUT"
@@ -84,7 +98,13 @@ rm -rf "$DMG_STAGE"
 mkdir -p "$DMG_STAGE"
 cp -R "$APP_BUNDLE" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
-hdiutil create -fs HFS+ -volname "${APP_NAME} ${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
+for attempt in 1 2 3; do
+  if hdiutil create -fs HFS+ -volname "${APP_NAME} ${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"; then
+    break
+  fi
+  [ "$attempt" -eq 3 ] && exit 1
+  sleep 3
+done
 rm -rf "$DMG_STAGE"
 
 echo "==> TAMAMLANDI:"
