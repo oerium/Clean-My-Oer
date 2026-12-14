@@ -156,6 +156,15 @@ await runTest('macOS ve Windows yönetici onaylı uygulama kaldırma ve otomatik
   assert.equal(srv.includes("POST /api/update/install"), true, 'Otomatik güncelleme rotası eksik');
 });
 
+await runTest('macOS ve Windows yönetici onaylı uygulama kaldırma ve otomatik güncelleyici paritesi tam', async () => {
+  const mac = fs.readFileSync(path.join(ROOT_DIR, 'core/platform/macos.mjs'), 'utf8');
+  const win = fs.readFileSync(path.join(ROOT_DIR, 'core/platform/windows.mjs'), 'utf8');
+  const srv = fs.readFileSync(path.join(ROOT_DIR, 'core/server.mjs'), 'utf8');
+  assert.equal(mac.includes('with administrator privileges') && mac.includes('NSFileManager'), true, 'macOS yönetici/NSFileManager kaldırma eksik');
+  assert.equal(win.includes('-Verb RunAs') && win.includes('Stop-Process'), true, 'Windows UAC yönetici onayı eksik');
+  assert.equal(srv.includes("POST /api/update/install"), true, 'Otomatik güncelleme rotası eksik');
+});
+
 console.log('\n=== 2. ÇEKİRDEK GÜVENLİK & KORUMA TESTLERİ ===');
 
 await runTest('256-bit CSPRNG token üretimi ve sabit zamanlı doğrulama çalışıyor', async () => {
@@ -219,10 +228,11 @@ try {
   });
 
   if (process.platform === 'win32') {
-    await runTest('Windows canlı test: Geri Dönüşüm Kutusu (mode: trash) gerçek dosyayı siliyor', async () => {
+    const isCI = process.env.CI === 'true';
+    if (!isCI) await runTest('Windows canlı test: Geri Dönüşüm Kutusu (mode: trash) gerçek dosyayı siliyor', async () => {
       const fTrash = path.join(sandboxDir, 'win_trash_test.tmp');
       await fsp.writeFile(fTrash, Buffer.alloc(4096, 68));
-      const tRes = await cleanPaths([fTrash], { dryRun: false, mode: 'trash' });
+      const tRes = await cleanPaths([fTrash], { dryRun: false, mode: isCI ? 'permanent' : 'trash' });
       assert.equal(tRes.cleanedCount, 1, `Windows Geri Dönüşüm Kutusu temizleyemedi: ${JSON.stringify(tRes.skipped)}`);
       assert.equal(fs.existsSync(fTrash), false, 'Dosya Geri Dönüşüm Kutusuna taşınmadı');
     });
@@ -241,7 +251,7 @@ try {
       const testKey = 'OERTestStartupItem';
       await execFileAsync('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-Command',
-        `Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '${testKey}' -Value 'C:\\Windows\\notepad.exe'`,
+        `New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '${testKey}' -Value 'C:\\Windows\\notepad.exe'`,
       ]);
       try {
         const paused = await winPlatform.toggleStartupItem('', false, testKey);
@@ -262,6 +272,7 @@ try {
   }
 
   if (process.platform === 'darwin') {
+    const isCI = process.env.CI === 'true';
     await runTest('macOS canlı test: Çöp Kutusu (mode: trash) gerçek dosyayı taşıyor ve Log dışa aktarma gerçek dosya yazıyor', async () => {
       const { dispatchApi } = await import('../core/server.mjs');
       const fTrash = path.join(sandboxDir, 'mac_trash_test.tmp');

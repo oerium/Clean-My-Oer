@@ -1274,7 +1274,8 @@ async function switchView(view) {
     case 'security': return loadSecurity();
     case 'startup': return loadStartup();
     case 'maintenance': return loadMaintenance();
-    case 'apps': return loadApps();
+    case 'apps': return loadApps('installed');
+    case 'leftovers': return loadApps('leftovers');
     case 'extensions': return loadExtensions();
     case 'spacelens': return loadSpaceLens();
     case 'large': return loadLargeAndDuplicates();

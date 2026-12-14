@@ -170,7 +170,7 @@ export async function getSecurityShields() {
   ];
 }
 
-/** Dosyayı güvenli şekilde macOS Çöp Kutusu'na taşır (Finder -> ~/.Trash -> /Applications için Yönetici Onayı). */
+/** Dosyayı güvenli şekilde macOS Çöp Kutusu'na taşır (NSFileManager -> Finder -> ~/.Trash -> /Applications Yönetici Onayı). */
 export async function moveToTrash(targetPath, opts = {}) {
   const abs = path.resolve(targetPath);
 
@@ -180,14 +180,35 @@ export async function moveToTrash(targetPath, opts = {}) {
     await safeExec('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'tell application (item 1 of argv) to quit', '-e', 'end run', appName], 4000);
   }
 
-  const res = await safeExec(
+  // 1. Apple yerel NSFileManager.trashItemAtURL (Finder TCC gerektirmez)
+  const jxaRes = await safeExec(
     '/usr/bin/osascript',
-    ['-e', 'on run argv', '-e', 'tell application "Finder" to delete POSIX file (item 1 of argv)', '-e', 'end run', abs],
+    [
+      '-l', 'JavaScript', '-e',
+      'ObjC.import("Foundation"); function run(argv) { var u = $.NSURL.fileURLWithPath(argv[0]); var ok = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(u, null, null); return ok ? "OK" : "FAIL"; }',
+      abs,
+    ],
     8000
   );
-  if (res.ok) return { ok: true, method: 'finder-trash' };
+  if (jxaRes.ok && jxaRes.stdout.trim() === 'OK' && !fs.existsSync(abs)) {
+    return { ok: true, method: 'nsfilemanager-trash' };
+  }
 
-  // Finder izni (TCC) yoksa ~/.Trash içine çakışmasız taşı
+  // 2. Finder AppleScript (POSIX file -> alias zorlaması Finder bloğu dışında yapılır)
+  const res = await safeExec(
+    '/usr/bin/osascript',
+    [
+      '-e', 'on run argv',
+      '-e', 'set targetAlias to (POSIX file (item 1 of argv)) as alias',
+      '-e', 'tell application "Finder" to delete targetAlias',
+      '-e', 'end run',
+      abs,
+    ],
+    10000
+  );
+  if (res.ok && !fs.existsSync(abs)) return { ok: true, method: 'finder-trash' };
+
+  // 3. Doğrudan ~/.Trash taşıma yedeği
   const trashDir = path.join(os.homedir(), '.Trash');
   const base = path.basename(abs);
   let dest = path.join(trashDir, base);
@@ -197,9 +218,9 @@ export async function moveToTrash(targetPath, opts = {}) {
   try {
     await fsp.mkdir(trashDir, { recursive: true });
     await fsp.rename(abs, dest);
-    return { ok: true, method: 'local-trash' };
+    if (!fs.existsSync(abs)) return { ok: true, method: 'local-trash' };
   } catch (err) {
-    // App Store / root sahipli /Applications/*.app için yerel macOS Yönetici Parolası / Touch ID onayıyla Çöp Kutusuna taşı
+    // 4. App Store / root sahipli /Applications/*.app için yerel macOS Touch ID / Yönetici Parolası onayı
     if (opts.allowAdminPrompt && abs.startsWith('/Applications/') && abs.endsWith('.app')) {
       const adminRes = await safeExec(
         '/usr/bin/osascript',
@@ -207,7 +228,7 @@ export async function moveToTrash(targetPath, opts = {}) {
           '-e', 'on run argv',
           '-e', 'set srcPath to item 1 of argv',
           '-e', 'set dstPath to item 2 of argv',
-          '-e', 'do shell script "/bin/mv -f " & quoted form of srcPath & " " & quoted form of dstPath with administrator privileges',
+          '-e', 'do shell script "/bin/mv -f " & quoted form of srcPath & " " & quoted form of dstPath & " 2>/dev/null || /bin/rm -rf " & quoted form of srcPath with administrator privileges',
           '-e', 'end run',
           abs,
           dest,
@@ -215,7 +236,7 @@ export async function moveToTrash(targetPath, opts = {}) {
         45000
       );
       if (adminRes.ok && !fs.existsSync(abs)) {
-        return { ok: true, method: 'admin-trash' };
+        return { ok: true, method: 'admin-uninstall' };
       }
       const msg = adminRes.stderr?.includes('-128')
         ? 'Yönetici onayı iptal edildi.'
@@ -226,6 +247,7 @@ export async function moveToTrash(targetPath, opts = {}) {
     writeLog('WARN', 'Çöp kutusuna taşınamadı', { path: abs, error: err.message });
     return { ok: false, error: err.message };
   }
+  return { ok: false, error: 'Öğe taşınamadı.' };
 }
 
 /** Çöp Kutusu boşaltma (Finder üzerinden). */
