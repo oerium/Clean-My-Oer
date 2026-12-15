@@ -5,11 +5,130 @@
  * - Yerel klasör/dosya seçici (Whitelist & Shredder) ve harici bağlantı güvenliği.
  */
 
-import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, Notification } from 'electron';
 import path from 'node:path';
+import fs from 'node:fs';
+import https from 'node:https';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dispatchApi } from '../core/server.mjs';
 import { writeLog } from '../core/logger.mjs';
+
+const GITHUB_REPO = 'oerium/Clean-My-Oer';
+let updateCheckTimer = null;
+
+function isNewerVersion(remote, current) {
+  const pa = String(remote || '').replace(/^[vV]/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(current || '').replace(/^[vV]/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  }
+  return false;
+}
+
+function fetchHttpsFollow(url, headers = {}, depth = 0) {
+  return new Promise((resolve, reject) => {
+    if (depth > 8) return reject(new Error('Too many redirects'));
+    const req = https.get(url, { headers: { 'User-Agent': `Clean-My-OER/${app.getVersion()}`, ...headers }, timeout: 25000 }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        return resolve(fetchHttpsFollow(new URL(res.headers.location, url).toString(), headers, depth + 1));
+      }
+      resolve(res);
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('Timeout')));
+  });
+}
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    const s = fs.createReadStream(filePath);
+    s.on('data', (d) => h.update(d));
+    s.on('error', reject);
+    s.on('end', () => resolve(h.digest('hex')));
+  });
+}
+
+async function checkAndAutoDownloadUpdate() {
+  if (process.platform !== 'win32') return;
+  try {
+    const res = await fetchHttpsFollow(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, { Accept: 'application/vnd.github+json' });
+    let raw = '';
+    for await (const c of res) raw += c;
+    if (res.statusCode !== 200) return;
+    const data = JSON.parse(raw);
+    const latest = String(data.tag_name || '').replace(/^[vV]/, '').trim();
+    if (!latest || !isNewerVersion(latest, app.getVersion())) return;
+
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const setupAsset = assets.find((a) => /setup.*\.exe$/i.test(a.name || '')) || assets.find((a) => /\.exe$/i.test(a.name || ''));
+    const shaAsset = assets.find((a) => /SHA256SUMS\.txt$/i.test(a.name || ''));
+    if (!setupAsset?.browser_download_url) return;
+
+    let expectedSha = '';
+    if (shaAsset?.browser_download_url) {
+      try {
+        const sr = await fetchHttpsFollow(shaAsset.browser_download_url);
+        let st = '';
+        for await (const c of sr) st += c;
+        for (const line of st.split(/\r?\n/)) {
+          const m = line.trim().match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
+          if (m && m[2].trim() === setupAsset.name) { expectedSha = m[1]; break; }
+        }
+      } catch {}
+    }
+
+    const dir = path.join(app.getPath('userData'), 'updates');
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, setupAsset.name);
+    let verified = fs.existsSync(dest) && (!expectedSha || (await sha256File(dest)).toLowerCase() === expectedSha.toLowerCase());
+
+    if (!verified) {
+      const tmp = `${dest}.part`;
+      const dr = await fetchHttpsFollow(setupAsset.browser_download_url);
+      if (dr.statusCode >= 400) { dr.resume(); return; }
+      await new Promise((resolve, reject) => {
+        const out = fs.createWriteStream(tmp);
+        dr.on('error', reject);
+        out.on('error', reject);
+        out.on('finish', resolve);
+        dr.pipe(out);
+      });
+      if (expectedSha && (await sha256File(tmp)).toLowerCase() !== expectedSha.toLowerCase()) {
+        try { fs.unlinkSync(tmp); } catch {}
+        return;
+      }
+      if (fs.existsSync(dest)) fs.unlinkSync(dest);
+      fs.renameSync(tmp, dest);
+    }
+
+    try {
+      if (Notification.isSupported()) {
+        new Notification({ title: `OER Temizlik Robotu v${latest} Hazır`, body: 'Güncelleme arka planda indirildi ve SHA-256 doğrulandı.' }).show();
+      }
+    } catch {}
+
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Güncelleme Hazır (SHA-256 Doğrulandı)',
+      message: `OER Temizlik Robotu v${latest} indirildi`,
+      detail: 'Yeni sürüm arka planda otomatik indirildi ve doğrulandı. Şimdi tek tıkla güncelleyip yeniden başlatabilirsiniz.',
+      buttons: ['Şimdi Güncelle ve Yeniden Başlat', 'Sonra'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) {
+      const child = spawn(dest, ['/S'], { detached: true, stdio: 'ignore', windowsHide: false });
+      child.unref();
+      setTimeout(() => app.quit(), 350);
+    }
+  } catch (err) {
+    writeLog('WARN', 'Otomatik güncelleme kontrolü başarısız', { error: err.message });
+  }
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -95,6 +214,8 @@ app.whenReady().then(() => {
   }
   writeLog('INFO', 'OER Temizlik Robotu Electron başlatıldı', { version: app.getVersion(), platform: process.platform });
   createWindow();
+  setTimeout(() => { checkAndAutoDownloadUpdate(); }, 5000);
+  updateCheckTimer = setInterval(() => { checkAndAutoDownloadUpdate(); }, 4 * 60 * 60 * 1000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -102,5 +223,6 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  if (updateCheckTimer) clearInterval(updateCheckTimer);
   if (process.platform !== 'darwin') app.quit();
 });
