@@ -105,33 +105,32 @@ async function checkAndAutoDownloadUpdate() {
 
     try {
       if (Notification.isSupported()) {
-        new Notification({ title: `OER Temizlik Robotu v${latest} Hazır`, body: 'Güncelleme arka planda indirildi. Tek tıkla otomatik güncellenir.' }).show();
+        new Notification({
+          title: `OER Temizlik Robotu v${latest} Kuruluyor`,
+          body: 'Güncelleme arka planda doğrulandı; uygulama şimdi otomatik güncellenip yeniden başlayacak.'
+        }).show();
       }
     } catch {}
 
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      title: 'Güncelleme Hazır (SHA-256 Doğrulandı)',
-      message: `OER Temizlik Robotu v${latest} indirildi`,
-      detail: 'Yeni sürüm arka planda otomatik indirildi ve doğrulandı. Şimdi tek tıkla güncelleyip yeniden başlatabilirsiniz.',
-      buttons: ['Şimdi Güncelle ve Yeniden Başlat', 'Sonra'],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response === 0) {
-      const helperCmd = path.join(dir, 'apply-update.cmd');
-      const script = [
-        '@echo off',
-        'timeout /t 1 /nobreak >nul',
-        `"${dest}" /S`,
-        `start "" "${process.execPath}"`,
-        'del "%~f0"'
-      ].join('\r\n');
-      fs.writeFileSync(helperCmd, script, 'utf8');
-      const child = spawn('cmd.exe', ['/c', helperCmd], { detached: true, stdio: 'ignore', windowsHide: true });
-      child.unref();
-      setTimeout(() => app.quit(), 350);
-    }
+    // 0-click silent in-place update + automatic relaunch
+    setTimeout(() => {
+      try {
+        const helperCmd = path.join(dir, 'apply-update.cmd');
+        const script = [
+          '@echo off',
+          'timeout /t 1 /nobreak >nul',
+          `"${dest}" /S`,
+          `start "" "${process.execPath}"`,
+          'del "%~f0"'
+        ].join('\r\n');
+        fs.writeFileSync(helperCmd, script, 'utf8');
+        const child = spawn('cmd.exe', ['/c', helperCmd], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.unref();
+        setTimeout(() => app.quit(), 350);
+      } catch (err) {
+        writeLog('WARN', 'Sessiz güncelleme başlatılamadı', { error: err.message });
+      }
+    }, 3000);
   } catch (err) {
     writeLog('WARN', 'Otomatik güncelleme kontrolü başarısız', { error: err.message });
   }

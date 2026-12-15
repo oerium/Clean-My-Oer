@@ -1,7 +1,7 @@
 {
   "name": "OER Temizlik Robotu",
-  "version": "3.0.5",
-  "build": 305,
+  "version": "3.0.6",
+  "build": 306,
   "releaseDate": "2026-12-15",
   "githubRepo": "oerium/Clean-My-Oer",
   "minMacOS": "14.0",
