@@ -27,18 +27,20 @@ function isNewerVersion(remote, current) {
   return false;
 }
 
-function fetchHttpsFollow(url, headers = {}, depth = 0) {
+function fetchHttpsFollow(url, options = {}, depth = 0) {
   return new Promise((resolve, reject) => {
     if (depth > 8) return reject(new Error('Too many redirects'));
-    const req = https.get(url, { headers: { 'User-Agent': `Clean-My-OER/${app.getVersion()}`, ...headers }, timeout: 25000 }, (res) => {
+    const headers = { 'User-Agent': `Clean-My-OER/${app.getVersion()}`, ...(options.headers || {}) };
+    const req = https.request(url, { method: options.method || 'GET', headers, timeout: 25000 }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
         res.resume();
-        return resolve(fetchHttpsFollow(new URL(res.headers.location, url).toString(), headers, depth + 1));
+        return resolve(fetchHttpsFollow(new URL(res.headers.location, url).toString(), options, depth + 1));
       }
-      resolve(res);
+      resolve({ res, finalUrl: url });
     });
     req.on('error', reject);
     req.on('timeout', () => req.destroy(new Error('Timeout')));
+    req.end();
   });
 }
 
@@ -55,40 +57,36 @@ function sha256File(filePath) {
 async function checkAndAutoDownloadUpdate() {
   if (process.platform !== 'win32') return;
   try {
-    const res = await fetchHttpsFollow(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, { Accept: 'application/vnd.github+json' });
-    let raw = '';
-    for await (const c of res) raw += c;
-    if (res.statusCode !== 200) return;
-    const data = JSON.parse(raw);
-    const latest = String(data.tag_name || '').replace(/^[vV]/, '').trim();
+    // Rate-limit-free github.com/releases/latest redirect + SHA256SUMS.txt
+    const { res, finalUrl } = await fetchHttpsFollow(`https://github.com/${GITHUB_REPO}/releases/latest`, { method: 'HEAD' });
+    res.resume();
+    const tagMatch = String(finalUrl || '').match(/\/releases\/tag\/([^/?#]+)/i);
+    if (!tagMatch) return;
+    const rawTag = decodeURIComponent(tagMatch[1]);
+    const latest = rawTag.replace(/^[vV]/, '').trim();
     if (!latest || !isNewerVersion(latest, app.getVersion())) return;
 
-    const assets = Array.isArray(data.assets) ? data.assets : [];
-    const setupAsset = assets.find((a) => /setup.*\.exe$/i.test(a.name || '')) || assets.find((a) => /\.exe$/i.test(a.name || ''));
-    const shaAsset = assets.find((a) => /SHA256SUMS\.txt$/i.test(a.name || ''));
-    if (!setupAsset?.browser_download_url) return;
-
+    let setupName = `Clean-My-OER-Setup-${latest}.exe`;
     let expectedSha = '';
-    if (shaAsset?.browser_download_url) {
-      try {
-        const sr = await fetchHttpsFollow(shaAsset.browser_download_url);
-        let st = '';
-        for await (const c of sr) st += c;
-        for (const line of st.split(/\r?\n/)) {
-          const m = line.trim().match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
-          if (m && m[2].trim() === setupAsset.name) { expectedSha = m[1]; break; }
-        }
-      } catch {}
-    }
+    try {
+      const { res: sr } = await fetchHttpsFollow(`https://github.com/${GITHUB_REPO}/releases/download/${rawTag}/SHA256SUMS.txt`);
+      let st = '';
+      for await (const c of sr) st += c;
+      for (const line of st.split(/\r?\n/)) {
+        const m = line.trim().match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
+        if (m && /setup.*\.exe$/i.test(m[2].trim())) { expectedSha = m[1]; setupName = m[2].trim(); break; }
+      }
+    } catch {}
 
+    const setupUrl = `https://github.com/${GITHUB_REPO}/releases/download/${rawTag}/${encodeURIComponent(setupName)}`;
     const dir = path.join(app.getPath('userData'), 'updates');
     fs.mkdirSync(dir, { recursive: true });
-    const dest = path.join(dir, setupAsset.name);
-    let verified = fs.existsSync(dest) && (!expectedSha || (await sha256File(dest)).toLowerCase() === expectedSha.toLowerCase());
+    const dest = path.join(dir, setupName);
+    const verified = fs.existsSync(dest) && (!expectedSha || (await sha256File(dest)).toLowerCase() === expectedSha.toLowerCase());
 
     if (!verified) {
       const tmp = `${dest}.part`;
-      const dr = await fetchHttpsFollow(setupAsset.browser_download_url);
+      const { res: dr } = await fetchHttpsFollow(setupUrl);
       if (dr.statusCode >= 400) { dr.resume(); return; }
       await new Promise((resolve, reject) => {
         const out = fs.createWriteStream(tmp);
@@ -107,7 +105,7 @@ async function checkAndAutoDownloadUpdate() {
 
     try {
       if (Notification.isSupported()) {
-        new Notification({ title: `OER Temizlik Robotu v${latest} Hazır`, body: 'Güncelleme arka planda indirildi ve SHA-256 doğrulandı.' }).show();
+        new Notification({ title: `OER Temizlik Robotu v${latest} Hazır`, body: 'Güncelleme arka planda indirildi. Tek tıkla otomatik güncellenir.' }).show();
       }
     } catch {}
 
@@ -121,7 +119,16 @@ async function checkAndAutoDownloadUpdate() {
       cancelId: 1,
     });
     if (response === 0) {
-      const child = spawn(dest, ['/S'], { detached: true, stdio: 'ignore', windowsHide: false });
+      const helperCmd = path.join(dir, 'apply-update.cmd');
+      const script = [
+        '@echo off',
+        'timeout /t 1 /nobreak >nul',
+        `"${dest}" /S`,
+        `start "" "${process.execPath}"`,
+        'del "%~f0"'
+      ].join('\r\n');
+      fs.writeFileSync(helperCmd, script, 'utf8');
+      const child = spawn('cmd.exe', ['/c', helperCmd], { detached: true, stdio: 'ignore', windowsHide: true });
       child.unref();
       setTimeout(() => app.quit(), 350);
     }
