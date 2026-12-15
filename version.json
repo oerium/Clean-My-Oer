@@ -1,10 +1,10 @@
 {
   "name": "OER Temizlik Robotu",
-  "version": "3.0.2",
-  "build": 302,
-  "releaseDate": "2026-12-13",
+  "version": "3.0.3",
+  "build": 303,
+  "releaseDate": "2026-12-15",
   "githubRepo": "oerium/Clean-My-Oer",
   "minMacOS": "14.0",
   "minWindows": "10.0.19041",
-  "notes": "v3.0.0 büyük mimari geçişidir (yeni ortak çekirdek, 6 tema ve Renk Stüdyosu, Sunburst Alan Merceği, macOS Native + Windows Electron). Önceki v2.x sürümlerinden otomatik geçiş yapılamaz; yeni kurulum dosyasını (.dmg veya Setup.exe) GitHub oerium/Clean-My-Oer Releases sayfasından tek seferlik indirin."
+  "notes": "v3.0.3 Windows tam kararlılık ve macOS paritesi sürümü: Windows Geri Dönüşüm Kutusu, bulut placeholder koruması, başlangıç öğeleri yönetimi, 6/6 bakım görevi, UAC yönetici onayı ve 4 çözünürlüklü uygulama ikonu."
 }
