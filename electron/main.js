@@ -66,7 +66,9 @@ async function checkAndAutoDownloadUpdate() {
     const latest = rawTag.replace(/^[vV]/, '').trim();
     if (!latest || !isNewerVersion(latest, app.getVersion())) return;
 
-    let setupName = `Clean-My-OER-Setup-${latest}.exe`;
+    const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+    const assetRegex = isPortable ? /portable.*\.exe$/i : /setup.*\.exe$/i;
+    let setupName = isPortable ? `Clean-My-OER-Portable-${latest}.exe` : `Clean-My-OER-Setup-${latest}.exe`;
     let expectedSha = '';
     try {
       const { res: sr } = await fetchHttpsFollow(`https://github.com/${GITHUB_REPO}/releases/download/${rawTag}/SHA256SUMS.txt`);
@@ -74,14 +76,15 @@ async function checkAndAutoDownloadUpdate() {
       for await (const c of sr) st += c;
       for (const line of st.split(/\r?\n/)) {
         const m = line.trim().match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
-        if (m && /setup.*\.exe$/i.test(m[2].trim())) { expectedSha = m[1]; setupName = m[2].trim(); break; }
+        if (m && assetRegex.test(m[2].trim())) { expectedSha = m[1]; setupName = m[2].trim(); break; }
       }
     } catch {}
 
-    const setupUrl = `https://github.com/${GITHUB_REPO}/releases/download/${rawTag}/${encodeURIComponent(setupName)}`;
+    const ghName = setupName.replace(/\s+/g, '.');
+    const setupUrl = `https://github.com/${GITHUB_REPO}/releases/download/${rawTag}/${encodeURIComponent(ghName)}`;
     const dir = path.join(app.getPath('userData'), 'updates');
     fs.mkdirSync(dir, { recursive: true });
-    const dest = path.join(dir, setupName);
+    const dest = path.join(dir, ghName);
     const verified = fs.existsSync(dest) && (!expectedSha || (await sha256File(dest)).toLowerCase() === expectedSha.toLowerCase());
 
     if (!verified) {
@@ -112,25 +115,32 @@ async function checkAndAutoDownloadUpdate() {
       }
     } catch {}
 
-    // 0-click silent in-place update + automatic relaunch
+    // 0-click silent in-place update via PowerShell + $env:... (handles spaces & Portable vs Setup cleanly)
     setTimeout(() => {
       try {
-        const helperCmd = path.join(dir, 'apply-update.cmd');
-        const script = [
-          '@echo off',
-          'timeout /t 1 /nobreak >nul',
-          `"${dest}" /S`,
-          `start "" "${process.execPath}"`,
-          'del "%~f0"'
-        ].join('\r\n');
-        fs.writeFileSync(helperCmd, script, 'utf8');
-        const child = spawn('cmd.exe', ['/c', helperCmd], { detached: true, stdio: 'ignore', windowsHide: true });
+        const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE || '';
+        const exePath = portableTarget || process.execPath;
+        const psCmd = portableTarget
+          ? '$p=[int]$env:OER_WAIT_PID; while (Get-Process -Id $p -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 400; Copy-Item -LiteralPath $env:OER_INSTALLER -Destination $env:OER_APP_EXE -Force; Start-Process -FilePath $env:OER_APP_EXE'
+          : '$p=[int]$env:OER_WAIT_PID; while (Get-Process -Id $p -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 400; Start-Process -FilePath $env:OER_INSTALLER -ArgumentList "/S" -Wait -PassThru | Out-Null; if (Test-Path -LiteralPath $env:OER_APP_EXE) { Start-Process -FilePath $env:OER_APP_EXE }';
+
+        const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psCmd], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          env: {
+            ...process.env,
+            OER_WAIT_PID: String(process.pid),
+            OER_INSTALLER: dest,
+            OER_APP_EXE: exePath
+          }
+        });
         child.unref();
-        setTimeout(() => app.quit(), 350);
+        setTimeout(() => app.exit(0), 250);
       } catch (err) {
         writeLog('WARN', 'Sessiz güncelleme başlatılamadı', { error: err.message });
       }
-    }, 3000);
+    }, 2500);
   } catch (err) {
     writeLog('WARN', 'Otomatik güncelleme kontrolü başarısız', { error: err.message });
   }
