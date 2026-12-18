@@ -13,15 +13,23 @@ function Write-UpdateLog($message) {
   } catch {}
 }
 function Confirm-Package($file) {
-  if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $env:OER_SHA) {
-    throw 'Package checksum mismatch'
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $stream = [System.IO.File]::OpenRead($file)
+  try {
+    $actual = ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '')
+  } finally {
+    $stream.Dispose()
+    $sha.Dispose()
+  }
+  if ($actual -ne $env:OER_SHA) {
+    throw "Package checksum mismatch (actual=$actual expected=$($env:OER_SHA))"
   }
 }
 function Find-InstalledApp($paths) {
   foreach ($candidate in $paths) {
     if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
       $info = (Get-Item -LiteralPath $candidate).VersionInfo
-      if ($info.ProductVersion -eq $env:OER_VERSION -or $info.FileVersion -eq "$env:OER_VERSION.0") {
+      if ($info.ProductVersion -eq $env:OER_VERSION -or $info.FileVersion -eq "$($env:OER_VERSION).0") {
         return $candidate
       }
     }
@@ -58,7 +66,7 @@ try {
     if ($installer.ExitCode -ne 0) { throw 'Installer failed' }
     $paths = @($exe)
     foreach ($folder in $env:OER_FOLDERS.Split('|')) {
-      $paths += Join-Path $env:LOCALAPPDATA "Programs\$folder\$env:OER_BINARY"
+      $paths += Join-Path $env:LOCALAPPDATA "Programs\$folder\$($env:OER_BINARY)"
     }
     $target = Find-InstalledApp $paths
   }
@@ -74,7 +82,9 @@ try {
     Write-UpdateLog 'Startup confirmed'
   }
 } catch {
-  Write-UpdateLog "Failed: $($_.Exception.Message)"
+  $errMsg = $_.Exception.Message
+  Write-UpdateLog "Failed: $errMsg"
+  try { [Console]::Error.WriteLine("UPDATER_ERROR: $errMsg") } catch {}
   if ($swapped) {
     try { [IO.File]::Replace($backup, $exe, $stage) }
     catch { Write-UpdateLog "Recovery required: $backup"; exit 1 }

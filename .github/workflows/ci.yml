@@ -23,7 +23,10 @@ jobs:
       - run: node tests/run_all_tests.mjs
       - name: Tüm JS dosyalarında sözdizimi denetimi
         shell: bash
-        run: for f in core/*.mjs core/platform/*.mjs electron/*.js ui/*.js scripts/*.mjs; do node --check "$f"; done
+        run: for f in core/*.mjs core/platform/*.mjs electron/*.js electron/*.cjs ui/*.js scripts/*.mjs; do node --check "$f"; done
+      - name: Windows güncelleyici worker testi (yalnızca Windows)
+        if: runner.os == 'Windows'
+        run: node electron/worker.test.cjs
       - name: macOS kabuğunu derle (yalnızca macOS)
         if: runner.os == 'macOS'
         run: swiftc -O -swift-version 5 -target x86_64-apple-macos14.0 -framework Cocoa -framework WebKit macos/OERTemizlikRobotu.swift -o /tmp/oer-shell

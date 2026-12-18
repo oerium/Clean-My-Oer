@@ -18,6 +18,7 @@ async function exercise(mode) {
   fs.writeFileSync(exe, 'old');
   if (!setup) fs.writeFileSync(pkg, 'new');
   const parent = spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)']);
+  await once(parent, 'spawn');
   try {
     const worker = spawn(process.env.OER_TEST_SHELL || 'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
@@ -29,10 +30,12 @@ async function exercise(mode) {
           OER_SHA:crypto.createHash('sha256').update(fs.readFileSync(pkg)).digest('hex') }
       });
     const done = once(worker, 'exit');
-    for (let i = 0; i < 200 && !fs.existsSync(script + '.ready') && worker.exitCode == null; i++) {
+    for (let i = 0; i < 300 && !fs.existsSync(script + '.ready') && worker.exitCode == null; i++) {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    assert.ok(fs.existsSync(script + '.ready'), 'worker did not start');
+    const logPath = path.join(root, 'updater.log');
+    const logText = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '(no updater.log)';
+    assert.ok(fs.existsSync(script + '.ready'), `worker did not start (mode=${mode}, exitCode=${worker.exitCode}, log=${logText})`);
     if (mode === 'changed') fs.writeFileSync(pkg, 'bad');
     if (mode !== 'cancel') fs.writeFileSync(script + '.go', 'install');
     parent.kill();
