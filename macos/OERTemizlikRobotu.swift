@@ -461,6 +461,7 @@ final class OERUpdater {
         }
         guard !working else { return }
         working = true
+        OERLog.write("Güncelleme denetleniyor (v\(OERUpdater.currentVersion))")
         resolveLatestTag { [weak self] tag in
             guard let self else { return }
             guard let tag else {
@@ -484,7 +485,8 @@ final class OERUpdater {
         req.httpMethod = "HEAD"
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("Clean-My-OER/\(OERUpdater.currentVersion)", forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: req) { _, resp, _ in
+        URLSession.shared.dataTask(with: req) { _, resp, err in
+            if let err { OERLog.write("Sürüm denetimi başarısız: \(err.localizedDescription)") }
             guard let finalURL = resp?.url, finalURL.path.contains("/releases/tag/"),
                   let raw = finalURL.path.components(separatedBy: "/releases/tag/").last?
                     .trimmingCharacters(in: CharacterSet(charactersIn: "/ ")), !raw.isEmpty else {

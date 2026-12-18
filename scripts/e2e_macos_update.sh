@@ -52,9 +52,9 @@ sleep 1
 
 echo "==> 2) Bozuk SHA-256 reddedilmeli"
 printf '%s  %s\n' "$(printf '0%.0s' $(seq 1 64))" "$ZIP" > "$FEED/SHA256SUMS.txt"
-OER_UPDATE_FEED="http://127.0.0.1:8765" "$APP/Contents/MacOS/OERTemizlikRobotu" >/dev/null 2>&1 &
+OER_UPDATE_FEED="http://127.0.0.1:8765" "$APP/Contents/MacOS/OERTemizlikRobotu" >"$E/app2.log" 2>&1 &
 for _ in $(seq 1 60); do grep -q "Güncelleme reddedildi" "$LOG" 2>/dev/null && break; sleep 1; done
-grep -q "Güncelleme reddedildi" "$LOG" || { echo "HATA: bozuk güncelleme reddedilmedi"; cat "$LOG" || true; exit 1; }
+grep -q "Güncelleme reddedildi" "$LOG" || { echo "HATA: bozuk güncelleme reddedilmedi"; cat "$LOG" || true; cat "$E/feed.log" || true; cat "$E/app2.log" || true; exit 1; }
 quit_app
 [ "$(ver "$APP")" = "$OLD_VER" ] || { echo "HATA: bozuk güncelleme kuruldu!"; exit 1; }
 echo "   OK: SHA-256 eşleşmeyen paket kurulmadı"
