@@ -26,15 +26,41 @@ function Confirm-Package($file) {
   }
 }
 function Find-InstalledApp($paths) {
-  foreach ($candidate in $paths) {
-    if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-      $info = (Get-Item -LiteralPath $candidate).VersionInfo
-      if ($info.ProductVersion -eq $env:OER_VERSION -or $info.FileVersion -eq "$($env:OER_VERSION).0") {
-        return $candidate
+  $ver = [string]$env:OER_VERSION
+  $regKeys = @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  )
+  for ($try = 0; $try -lt 10; $try++) {
+    $all = New-Object System.Collections.Generic.List[string]
+    foreach ($p in $paths) { if ($p -and -not $all.Contains($p)) { $all.Add($p) } }
+    foreach ($rk in $regKeys) {
+      try {
+        foreach ($item in (Get-ItemProperty -Path $rk -ErrorAction SilentlyContinue)) {
+          $loc = [string]$item.InstallLocation
+          if ($loc) {
+            $cand = Join-Path $loc.Trim('"') $env:OER_BINARY
+            if (-not $all.Contains($cand)) { $all.Add($cand) }
+          }
+        }
+      } catch {}
+    }
+    $seen = @()
+    foreach ($candidate in $all) {
+      if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        $info = (Get-Item -LiteralPath $candidate).VersionInfo
+        $pv = ([string]$info.ProductVersion).Trim()
+        $fv = ([string]$info.FileVersion).Trim()
+        $seen += "$candidate (pv=$pv fv=$fv)"
+        if ($pv -eq $ver -or $pv -eq "$ver.0" -or $fv -eq $ver -or $fv -eq "$ver.0") {
+          return $candidate
+        }
       }
     }
+    Start-Sleep -Milliseconds 500
   }
-  throw 'Installed version not found'
+  throw "Installed version $ver not found; seen=[$($seen -join '; ')]"
 }
 try {
   Confirm-Package $package
@@ -66,7 +92,9 @@ try {
     if ($installer.ExitCode -ne 0) { throw 'Installer failed' }
     $paths = @($exe)
     foreach ($folder in $env:OER_FOLDERS.Split('|')) {
-      $paths += Join-Path $env:LOCALAPPDATA "Programs\$folder\$($env:OER_BINARY)"
+      if ($env:LOCALAPPDATA) { $paths += Join-Path $env:LOCALAPPDATA "Programs\$folder\$($env:OER_BINARY)" }
+      if ($env:ProgramFiles) { $paths += Join-Path $env:ProgramFiles "$folder\$($env:OER_BINARY)" }
+      if (${env:ProgramFiles(x86)}) { $paths += Join-Path ${env:ProgramFiles(x86)} "$folder\$($env:OER_BINARY)" }
     }
     $target = Find-InstalledApp $paths
   }
