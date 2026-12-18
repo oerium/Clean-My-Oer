@@ -134,7 +134,8 @@ async function guardTreeForDeletion(abs, lst, settings, { permanent }) {
 
 async function safeIsCloudPlaceholder(p, st = null) {
   try {
-    return Boolean(await platform.isCloudPlaceholder(p, st));
+    const arg = process.platform === 'win32' ? { forceAttrCheck: true } : st;
+    return Boolean(await platform.isCloudPlaceholder(p, arg));
   } catch {
     return false;
   }
@@ -218,7 +219,7 @@ export async function cleanPaths(paths = [], options = {}) {
       continue;
     }
 
-    const m = await measurePath(abs, { maxDepth: 4, maxEntries: 1500 });
+    const m = await measurePath(abs, { maxDepth: 6, maxEntries: 5000 });
 
     if (dryRun) {
       results.cleanedCount++;

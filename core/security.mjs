@@ -100,7 +100,9 @@ export function sanitizeFileName(name) {
  * Ayrıca video kurgu proje dosyaları (.prproj, .aep, .drp, .fcpxml) koruma altındadır.
  */
 const PROTECTED_EXTENSIONS = new Set([
-  '.prproj', '.aep', '.aepx', '.drp', '.fcpxml', '.kdbx', '.keychain', '.keychain-db',
+  '.prproj', '.aep', '.aepx', '.drp', '.fcpxml', '.fcpbundle',
+  '.psd', '.psb', '.ai', '.indd', '.fig', '.blend', '.c4d', '.lrcat',
+  '.kdbx', '.keychain', '.keychain-db', '.pem', '.p12',
 ]);
 
 export function getProtectedRoots() {

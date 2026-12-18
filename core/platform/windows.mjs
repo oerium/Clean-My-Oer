@@ -95,9 +95,10 @@ async function readDirAttributes(dir) {
 }
 
 /** OneDrive / Google Drive / iCloud / Dropbox Windows bulut yer tutucusu kontrolü (klasör adından bağımsız, nitelik bitleriyle). */
-export async function isCloudPlaceholder(filePath) {
+export async function isCloudPlaceholder(filePath, opts = null) {
   const abs = path.resolve(filePath);
-  if (!isInsideCloudSync(abs)) return false;
+  const forceAttrCheck = Boolean(opts && typeof opts === 'object' && opts.forceAttrCheck);
+  if (!forceAttrCheck && !isInsideCloudSync(abs)) return false;
   const map = await readDirAttributes(path.dirname(abs));
   const attrs = map.get(path.basename(abs).toLowerCase());
   if (attrs === undefined) return false;
