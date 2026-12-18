@@ -23,7 +23,7 @@ NEW_VER="$OLD_VER.99"; NEW_VER="$(echo "$OLD_VER" | awk -F. '{printf "%d.%d.%d",
 echo "==> Eski: $OLD_VER  Yeni: $NEW_VER"
 
 # Eski sürüm (mevcut kod) ve yeni sürüm (yalnızca sürümü farklı) derlenir
-bash "$ROOT/macos/build_macos_app.sh" >/dev/null
+OER_BUILD_MODE=OTA_TEST bash "$ROOT/macos/build_macos_app.sh" >/dev/null
 cp -R "$ROOT/dist/Clean My OER.app" "$APPS/OER Temizlik Robotu.app"
 cp "$ROOT/version.json" "$E/version.json.bak"
 python3 - "$ROOT/version.json" "$NEW_VER" <<'PY'
@@ -32,7 +32,7 @@ p, v = sys.argv[1], sys.argv[2]
 d = json.load(open(p)); d['version'] = v
 open(p, 'w').write(json.dumps(d, ensure_ascii=False, indent=2) + '\n')
 PY
-bash "$ROOT/macos/build_macos_app.sh" >/dev/null
+OER_BUILD_MODE=OTA_TEST bash "$ROOT/macos/build_macos_app.sh" >/dev/null
 cp "$E/version.json.bak" "$ROOT/version.json"
 ZIP="Clean-My-OER-$NEW_VER-macOS-Universal.zip"
 cp "$ROOT/dist/$ZIP" "$FEED/$ZIP"

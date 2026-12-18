@@ -264,7 +264,7 @@ try {
     });
   }
 
-  if (process.platform === 'darwin') {
+  if (process.platform === 'darwin' && !process.argv.includes('--skip-live-maintenance')) {
     const isCI = process.env.CI === 'true';
     await runTest('macOS canlı test: Çöp Kutusu (mode: trash) gerçek dosyayı taşıyor ve Log dışa aktarma gerçek dosya yazıyor', async () => {
       const { dispatchApi } = await import('../core/server.mjs');

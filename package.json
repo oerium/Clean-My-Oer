@@ -24,7 +24,7 @@
     "executableName": "OER Temizlik Robotu",
     "copyright": "Copyright © 2026 OER Studio",
     "directories": { "output": "dist", "buildResources": "assets" },
-    "files": ["electron/**/*", "core/**/*", "ui/**/*", "assets/**/*", "version.json", "package.json"],
+    "files": ["electron/**/*", "!electron/worker.test.cjs", "core/**/*", "ui/**/*", "assets/**/*", "version.json", "package.json"],
     "win": {
       "icon": "assets/AppIcon.ico",
       "target": [

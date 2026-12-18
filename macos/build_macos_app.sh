@@ -25,13 +25,13 @@ TMP_BIN_DIR="$DIST_DIR/_bin_tmp"
 rm -rf "$TMP_BIN_DIR"
 mkdir -p "$TMP_BIN_DIR"
 
-swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
+swiftc -O -D "${OER_BUILD_MODE:-OTA_PRODUCTION}" -swift-version 5 -target arm64-apple-macos14.0 \
   -framework Cocoa \
   -framework WebKit \
   "$ROOT_DIR/macos/OERTemizlikRobotu.swift" \
   -o "$TMP_BIN_DIR/OERTemizlikRobotu-arm64"
 
-swiftc -O -swift-version 5 -target x86_64-apple-macos14.0 \
+swiftc -O -D "${OER_BUILD_MODE:-OTA_PRODUCTION}" -swift-version 5 -target x86_64-apple-macos14.0 \
   -framework Cocoa \
   -framework WebKit \
   "$ROOT_DIR/macos/OERTemizlikRobotu.swift" \

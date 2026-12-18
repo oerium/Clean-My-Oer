@@ -8,14 +8,14 @@
 import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
-import os from 'node:os';
 import https from 'node:https';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dispatchApi, getBusyState, startScheduler } from '../core/server.mjs';
 import { writeLog } from '../core/logger.mjs';
 
+
+import updateWorker from './update-worker.cjs';
 const GITHUB_REPO = 'oerium/Clean-My-Oer';
 const APP_DISPLAY_NAME = 'Clean My OER';
 process.env.OER_SHELL = 'electron';
@@ -25,7 +25,7 @@ let updateCheckTimer = null;
 let idleApplyTimer = null;
 let updateWorking = false;
 let applyingUpdate = false;
-let stagedUpdate = null; // { version, file, isPortable }
+let stagedUpdate = null; // { version, file, sha }
 
 function getUpdateAttemptFile() {
   return path.join(app.getPath('userData'), 'update-attempt.json');
@@ -46,69 +46,6 @@ function recordUpdateAttempt(version) {
 function shouldSkipAutoInstallLoop(version) {
   const prev = readUpdateAttempt();
   return prev.version === version && (prev.attempts || 0) >= 3 && (Date.now() - (prev.timestamp || 0)) < 6 * 60 * 60 * 1000;
-}
-
-function buildWindowsUpdaterScript({ isPortable }) {
-  const logHelper = [
-    '$logFile = $env:OER_LOG_FILE',
-    'function Write-UpdLog($msg) { try { if ($logFile) { $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); Add-Content -LiteralPath $logFile -Value "[$ts] $msg" -Encoding UTF8 } } catch {} }',
-  ];
-  if (isPortable) {
-    // Taşınabilir sürüm: eski exe yedeklenir, kopyalama başarısız olursa geri yüklenir
-    return [
-      '$ErrorActionPreference = "SilentlyContinue"',
-      ...logHelper,
-      '$waitPid = [int]$env:OER_WAIT_PID',
-      '$installer = $env:OER_INSTALLER',
-      '$appExe = $env:OER_APP_EXE',
-      '$relaunch = $env:OER_RELAUNCH -eq "1"',
-      'Write-UpdLog "Portable guncelleme basladi: waitPid=$waitPid appExe=$appExe installer=$installer"',
-      'for ($i = 0; $i -lt 100; $i++) { if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 300 }',
-      'Start-Sleep -Milliseconds 1500',
-      '$bak = "$appExe.oer-backup"',
-      'Copy-Item -LiteralPath $appExe -Destination $bak -Force',
-      '$ok = $false',
-      'for ($j = 0; $j -lt 25; $j++) { try { Copy-Item -LiteralPath $installer -Destination $appExe -Force -ErrorAction Stop; $ok = $true; break } catch { Start-Sleep -Milliseconds 500 } }',
-      'if (-not $ok) { Write-UpdLog "Portable kopyalama basarisiz; yedek geri yukleniyor"; if (Test-Path -LiteralPath $bak) { Copy-Item -LiteralPath $bak -Destination $appExe -Force } } else { Write-UpdLog "Portable guncelleme basarili" }',
-      'Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue',
-      'if ($relaunch -and (Test-Path -LiteralPath $appExe)) { Start-Process -FilePath $appExe -ArgumentList "--updated" }',
-      'Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue',
-    ].join('\r\n');
-  }
-  return [
-    '$ErrorActionPreference = "SilentlyContinue"',
-    ...logHelper,
-    '$waitPid = [int]$env:OER_WAIT_PID',
-    '$procName = $env:OER_PROC_NAME',
-    '$installer = $env:OER_INSTALLER',
-    '$appExe = $env:OER_APP_EXE',
-    '$installDir = $env:OER_INSTALL_DIR',
-    '$relaunch = $env:OER_RELAUNCH -eq "1"',
-    'Write-UpdLog "NSIS guncelleme basladi: waitPid=$waitPid installDir=$installDir installer=$installer"',
-    'for ($i = 0; $i -lt 100; $i++) { if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 300 }',
-    // Kurulum klasöründen çalışan tüm alt süreçleri (GPU, renderer, crashpad) kapat (dosya kilidi kalmasın)
-    'Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($installDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue',
-    'Start-Sleep -Milliseconds 1500',
-    '$p = Start-Process -FilePath $installer -ArgumentList "/S" -Wait -PassThru',
-    '$code = if ($null -ne $p) { $p.ExitCode } else { -1 }',
-    'Write-UpdLog "NSIS sessiz kurulum bitti: exitCode=$code"',
-    'if ($code -ne 0) {',
-    '  Write-UpdLog "Yonetici yetkisi ile yeniden deneniyor"',
-    '  $p2 = Start-Process -FilePath $installer -ArgumentList "/S" -Verb RunAs -Wait -PassThru',
-    '  $code2 = if ($null -ne $p2) { $p2.ExitCode } else { -1 }',
-    '  Write-UpdLog "NSIS RunAs bitti: exitCode=$code2"',
-    '}',
-    'Start-Sleep -Milliseconds 1200',
-    '$candidates = @(',
-    '  (Join-Path $env:LOCALAPPDATA "Programs\\clean-my-oer\\OER Temizlik Robotu.exe"),',
-    '  (Join-Path $env:LOCALAPPDATA "Programs\\Clean My OER\\OER Temizlik Robotu.exe"),',
-    '  $appExe',
-    ') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Sort-Object { (Get-Item -LiteralPath $_).LastWriteTimeUtc } -Descending',
-    '$targetExe = if ($candidates -and $candidates.Count -gt 0) { $candidates[0] } else { $appExe }',
-    'Write-UpdLog "Hedef exe: $targetExe (relaunch=$relaunch)"',
-    'if ($relaunch -and (Test-Path -LiteralPath $targetExe)) { Start-Process -FilePath $targetExe -ArgumentList "--updated" }',
-    'Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue',
-  ].join('\r\n');
 }
 
 function isNewerVersion(remote, current) {
@@ -159,12 +96,12 @@ function sha256File(filePath) {
 }
 
 /** SHA256SUMS.txt içinden TEK eşleşen Windows paketini seçer (64 hex zorunlu). */
-function pickWindowsAsset(sumsText, isPortable) {
-  const re = isPortable ? /portable.*\.exe$/i : /setup.*\.exe$/i;
+function pickWindowsAsset(sumsText, isPortable, version) {
+  const expected = `Clean-My-OER-${isPortable ? 'Portable' : 'Setup'}-${version}.exe`;
   const found = [];
   for (const line of String(sumsText || '').split(/\r?\n/)) {
     const m = line.trim().match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
-    if (m && re.test(m[2].trim())) found.push({ sha: m[1].toLowerCase(), name: m[2].trim() });
+    if (m && m[2].trim() === expected) found.push({ sha: m[1].toLowerCase(), name: expected });
   }
   return found.length === 1 ? found[0] : null;
 }
@@ -180,13 +117,14 @@ async function checkAndStageUpdate({ interactive = false } = {}) {
     if (!tagMatch) return { ok: false, message: 'Sürüm bilgisi alınamadı.' };
     const rawTag = decodeURIComponent(tagMatch[1]);
     const latest = rawTag.replace(/^[vV]/, '').trim();
+    if (!/^\d+\.\d+\.\d+$/.test(latest)) throw new Error('Invalid version');
     if (!latest || !isNewerVersion(latest, app.getVersion())) return { ok: true, upToDate: true };
     if (!interactive && shouldSkipAutoInstallLoop(latest)) return { ok: false, message: 'Bu sürüm daha önce kurulamadı; daha sonra yeniden denenecek.' };
 
     const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
     // Fail-closed: SHA256SUMS.txt alınamazsa veya paket listede yoksa HİÇBİR ŞEY kurulmaz
     const sums = await fetchText(`https://github.com/${GITHUB_REPO}/releases/download/${rawTag}/SHA256SUMS.txt`);
-    const asset = pickWindowsAsset(sums, isPortable);
+    const asset = pickWindowsAsset(sums, isPortable, latest);
     if (!asset) {
       writeLog('WARN', 'Güncelleme atlandı: SHA256SUMS içinde uygun Windows paketi yok', { version: latest });
       return { ok: false, message: 'Güncelleme doğrulanamadı; güvenlik nedeniyle kurulmadı.' };
@@ -219,9 +157,9 @@ async function checkAndStageUpdate({ interactive = false } = {}) {
     }
     // Eski indirmeleri temizle
     for (const f of fs.readdirSync(dir)) {
-      if (f !== ghName) { try { fs.rmSync(path.join(dir, f), { force: true, recursive: true }); } catch {} }
+      if (f !== ghName && /^Clean-My-OER-.*\.exe(\.part)?$/i.test(f)) { try { fs.rmSync(path.join(dir, f), { force: true, recursive: true }); } catch {} }
     }
-    stagedUpdate = { version: latest, file: dest, isPortable };
+    stagedUpdate = { version: latest, file: dest, sha: asset.sha };
     writeLog('INFO', 'Güncelleme indirildi ve doğrulandı', { version: latest });
     scheduleIdleApply();
     return { ok: true, staged: true, version: latest };
@@ -244,38 +182,15 @@ function scheduleIdleApply() {
   }, 30000);
 }
 
-function applyStagedUpdate({ relaunch }) {
-  if (!stagedUpdate || applyingUpdate) return false;
+async function applyStagedUpdate({ relaunch }) {
+  if (!stagedUpdate || applyingUpdate || shouldSkipAutoInstallLoop(stagedUpdate.version)) return false;
   applyingUpdate = true;
-  const { version, file, isPortable } = stagedUpdate;
+  const { version } = stagedUpdate;
   try {
     recordUpdateAttempt(version);
-    const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE || '';
-    const exePath = portableTarget || process.execPath;
-    const installDir = path.dirname(exePath);
-    const procName = path.basename(exePath, '.exe');
-    // F-08: kullanıcıya özel klasörde, tahmin edilemeyen adla betik
-    const scriptDir = fs.mkdtempSync(path.join(app.getPath('userData'), 'upd-'));
-    const scriptPath = path.join(scriptDir, `${crypto.randomBytes(16).toString('hex')}.ps1`);
-    fs.writeFileSync(scriptPath, buildWindowsUpdaterScript({ isPortable }), 'utf8');
-    const child = spawn('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath,
-    ], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      env: {
-        ...process.env,
-        OER_WAIT_PID: String(process.pid),
-        OER_PROC_NAME: procName,
-        OER_INSTALLER: file,
-        OER_APP_EXE: exePath,
-        OER_INSTALL_DIR: installDir,
-        OER_RELAUNCH: relaunch ? '1' : '0',
-        OER_LOG_FILE: path.join(app.getPath('userData'), 'updates', 'updater.log'),
-      },
-    });
-    child.unref();
+    await updateWorker.prepare(app.getPath('userData'), {
+      ...stagedUpdate, relaunch, canProceed: () => !getBusyState().busy
+    }, 'clean-my-oer|Clean My OER', 'OER Temizlik Robotu.exe', '--updated');
     writeLog('INFO', 'Güncelleme uygulanıyor', { version, relaunch });
     stagedUpdate = null;
     if (updateCheckTimer) clearInterval(updateCheckTimer);
@@ -383,6 +298,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
+    updateWorker.confirmStartup(app, app.getPath('userData'));
     if (process.platform === 'win32') {
       app.setAppUserModelId('com.oer.temizlikrobotu');
     }
@@ -399,8 +315,13 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 // Hazır güncelleme varsa uygulama kapanırken sessizce kurulur (yeniden açılmaz)
-app.on('before-quit', () => {
-  if (stagedUpdate && !applyingUpdate) applyStagedUpdate({ relaunch: false });
+let quitPrepared = false;
+app.on('before-quit', event => {
+  if (quitPrepared || !stagedUpdate) return;
+  event.preventDefault();
+  if (applyingUpdate) return;
+  quitPrepared = true;
+  applyStagedUpdate({ relaunch: false }).finally(() => app.quit());
 });
 
 app.on('window-all-closed', () => {

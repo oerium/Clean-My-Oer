@@ -109,6 +109,13 @@ export async function getSystemStats() {
   const swRes = await safeExec('/usr/bin/sw_vers', ['-productVersion'], 3000);
   const osVersion = swRes.ok ? `macOS ${swRes.stdout.trim()}` : `macOS ${os.release()}`;
 
+  // Restricted environments may deny the boot-time query while other metrics work.
+  let uptimeSec = null;
+  try {
+    uptimeSec = Math.round(os.uptime());
+  } catch (error) {
+    if (!['EPERM', 'EACCES'].includes(error.info?.code ?? error.code)) throw error;
+  }
   const cpus = os.cpus() || [];
   const loadAvg = os.loadavg()[0] || 0;
   const cpuPercent = Math.min(100, Math.round((loadAvg / Math.max(1, cpus.length)) * 100));
@@ -118,7 +125,7 @@ export async function getSystemStats() {
     osName: osVersion,
     arch: process.arch,
     hostname: os.hostname(),
-    uptimeSec: Math.round(os.uptime()),
+    uptimeSec,
     cpuModel: cpus[0]?.model || 'Apple Silicon',
     cpuCores: cpus.length,
     cpuPercent,
