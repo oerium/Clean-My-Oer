@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Çapraz Platform Asenkron Tarama Motoru
+ * Clean My OER — Çapraz Platform Asenkron Tarama Motoru
  * - Symlink döngü koruması, derinlik sınırı ve hızlı özetleme
  * - Bulut placeholder (iCloud / Google Drive / OneDrive) dosyalarını ASLA indirtmez
  * - Whitelist (Korunan Klasörler) filtresi her taramada otomatik uygulanır
@@ -295,14 +295,15 @@ export async function scanApps() {
         // İlişkili kalıntı klasörlerini bul (Application Support / Caches / Preferences / AppData)
         const leftovers = [];
         const needle = baseName.toLowerCase().replace(/\s+/g, '');
+        const bundleId = process.platform === 'darwin' ? await readBundleId(appPath) : null;
         if (needle.length >= 3) {
           for (const supDir of targets.appSupportDirs || []) {
             if (!fs.existsSync(supDir)) continue;
             try {
               const supEntries = await fsp.readdir(supDir);
               for (const se of supEntries) {
-                const norm = se.toLowerCase().replace(/[\s._-]+/g, '');
-                if (norm.includes(needle) && !se.startsWith('com.apple.')) {
+                if (se.startsWith('com.apple.')) continue;
+                if (matchesAppLeftover(se, baseName, bundleId)) {
                   const lPath = path.join(supDir, se);
                   const lm = await measurePath(lPath, { maxDepth: 2, maxEntries: 200 });
                   leftovers.push({ name: se, path: lPath, bytes: lm.bytes });
@@ -449,6 +450,43 @@ export async function scanExtensions() {
   return { groups };
 }
 
+function tokenize(str) {
+  return String(str || '').toLowerCase().split(/[^a-z0-9ğüşöçıİ]+/i).filter(Boolean);
+}
+
+/**
+ * F-05: Kalıntı klasörü eşleşmesi alt-dize ile DEĞİL; tam ad, Bundle ID öneki veya kelime sınırıyla yapılır.
+ * "Arc" -> "Search" veya "One" -> "OneDrive" gibi yanlış eşleşmeler engellenir.
+ */
+export function matchesAppLeftover(folderName, appName, bundleId = null) {
+  const se = String(folderName || '');
+  const seLower = se.toLowerCase();
+  if (bundleId && (seLower === bundleId.toLowerCase() || seLower.startsWith(bundleId.toLowerCase() + '.'))) return true;
+  const needle = String(appName || '').toLowerCase().replace(/[\s._-]+/g, '');
+  if (!needle) return false;
+  if (seLower.replace(/[\s._-]+/g, '') === needle) return true;
+  if (needle.length < 5) return false; // kısa adlar yalnızca tam eşleşir
+  const a = tokenize(appName);
+  const b = tokenize(se);
+  if (a.length === 0 || a.length > b.length) return false;
+  for (let i = 0; i + a.length <= b.length; i++) {
+    if (a.every((t, j) => b[i + j] === t)) return true;
+  }
+  return false;
+}
+
+async function readBundleId(appPath) {
+  try {
+    const { execFile } = await import('node:child_process');
+    return await new Promise((resolve) => {
+      execFile('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', path.join(appPath, 'Contents', 'Info.plist')],
+        { timeout: 2000 }, (err, stdout) => resolve(err ? null : String(stdout || '').trim() || null));
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** Space Lens (Alan Merceği) — DaisyDisk + CleanMyMac tarzı interaktif görsel harita verisi. */
 export async function scanSpaceLens(targetDir = null) {
   const root = targetDir && fs.existsSync(targetDir) ? path.resolve(targetDir) : os.homedir();
@@ -469,6 +507,7 @@ export async function scanSpaceLens(targetDir = null) {
         isDir: e.isDirectory(),
         bytes: m.bytes,
         cloudBytes: m.cloudBytes,
+        cloudOnly: m.bytes === 0 && m.cloudBytes > 0, // F-02: buluttaki öğe sepete eklenemez
         fileCount: m.fileCount,
       });
     }

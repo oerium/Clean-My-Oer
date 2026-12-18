@@ -1,0 +1,52 @@
+{
+  "name": "clean-my-oer",
+  "productName": "Clean My OER",
+  "version": "3.1.0",
+  "description": "macOS ve Windows için güvenli sistem temizleme ve Alan Merceği uygulaması.",
+  "main": "electron/main.js",
+  "type": "module",
+  "author": "OER Studio",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "test": "node tests/run_all_tests.mjs",
+    "check:version": "node scripts/check-version.mjs",
+    "build:mac": "bash macos/build_macos_app.sh",
+    "build:win": "electron-builder --win nsis portable --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.oer.temizlikrobotu",
+    "productName": "Clean My OER",
+    "executableName": "OER Temizlik Robotu",
+    "copyright": "Copyright © 2026 OER Studio",
+    "directories": { "output": "dist", "buildResources": "assets" },
+    "files": ["electron/**/*", "core/**/*", "ui/**/*", "assets/**/*", "version.json", "package.json"],
+    "win": {
+      "icon": "assets/AppIcon.ico",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Clean My OER",
+      "uninstallDisplayName": "Clean My OER",
+      "installerIcon": "assets/AppIcon.ico",
+      "uninstallerIcon": "assets/AppIcon.ico",
+      "installerHeaderIcon": "assets/AppIcon.ico",
+      "artifactName": "Clean-My-OER-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Clean-My-OER-Portable-${version}.${ext}"
+    }
+  }
+}

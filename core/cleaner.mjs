@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Güvenli Temizleme, Öğütücü (Shredder) ve Güncelleme Kontrolü
+ * Clean My OER — Güvenli Temizleme, Öğütücü (Shredder) ve Güncelleme Kontrolü
  * - Her silme işleminden önce isPathProtectedForDeletion (sistem kökleri + whitelist + kurgu projeleri) denetlenir.
  * - Önbellek/log ana klasörlerinin kendisi ASLA silinmez; içindeki alt öğeler tek tek güvenle temizlenir.
  * - Varsayılan silme kipi: Çöp Kutusu (geri alınabilir). Önbellek/log öğelerinde macOS TCC engeli çıkarsa güvenli doğrudan silme yedeği devreye girer.
@@ -11,7 +11,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import https from 'node:https';
 import platform from './platform/index.mjs';
-import { isPathProtectedForDeletion } from './security.mjs';
+import { isPathProtectedForDeletion, findProtectedInside, isProtectedExtension } from './security.mjs';
 import { loadSettings } from './settings.mjs';
 import { writeLog } from './logger.mjs';
 import { measurePath } from './scanners.mjs';
@@ -86,20 +86,10 @@ async function bestEffortRemoveSafeCache(targetPath) {
 /** Tek bir dosya veya alt klasörü siler (Çöp Kutusu veya kalıcı; güvenli önbelleklerde kilit/TCC yedeğiyle). */
 async function deleteSingleItem(abs, { mode, allowCacheDirectFallback, allowAdminPrompt }) {
   if (mode === 'trash') {
+    // F-04: Çöp Kutusu kipinde taşıma başarısız olursa kalıcı silmeye ASLA düşülmez
     const tr = await platform.moveToTrash(abs, { allowAdminPrompt });
     if (tr.ok) return { ok: true, method: tr.method };
-    if (!allowCacheDirectFallback) {
-      return { ok: false, error: tr.error || 'Çöp kutusuna taşınamadı' };
-    }
-    // Önbellek/log alt öğesi macOS TCC veya Windows kilitli dosya engeline takıldıysa güvenli doğrudan silme yedeği
-    try {
-      await fsp.rm(abs, { recursive: true, force: true });
-      return { ok: true, method: 'cache-direct-fallback' };
-    } catch {
-      const partial = await bestEffortRemoveSafeCache(abs);
-      if (partial) return { ok: true, method: 'cache-partial-fallback' };
-      return { ok: false, error: 'Dosya başka bir uygulama tarafından kullanılıyor' };
-    }
+    return { ok: false, error: tr.error || 'Çöp kutusuna taşınamadı (kalıcı silme yapılmadı)' };
   }
   try {
     await fsp.rm(abs, { recursive: true, force: true });
@@ -110,6 +100,43 @@ async function deleteSingleItem(abs, { mode, allowCacheDirectFallback, allowAdmi
       if (partial) return { ok: true, method: 'permanent-partial' };
     }
     return { ok: false, error: err.message };
+  }
+}
+
+/**
+ * F-01 / F-02: Bir öğeyi silmeden önce içini denetler.
+ * - Buluttaki (indirilmemiş) dosya/klasör asla silinmez.
+ * - Klasörün içinde beyaz liste, korunan kök veya .prproj/.aep/.drp/.kdbx varsa silinmez.
+ * - Önbellek/log ağaçlarında derin uzantı taraması atlanır (yalnızca yol çapaları denetlenir).
+ * - Alt ağaç çok büyükse ve işlem kalıcıysa (geri alınamaz) güvenli tarafta kalınıp atlanır.
+ * Engelleme gerekçesini (string) veya null döner.
+ */
+async function guardTreeForDeletion(abs, lst, settings, { permanent }) {
+  if (!lst.isSymbolicLink() && !lst.isDirectory()) {
+    if (await safeIsCloudPlaceholder(abs, lst)) {
+      return 'Bulutta duran (indirilmemiş) dosya korunuyor; silmek tüm cihazlardan kaldırır';
+    }
+    return null;
+  }
+  if (lst.isSymbolicLink()) return null;
+
+  const cacheTree = isSafeCacheOrLogDescendant(abs);
+  const res = await findProtectedInside(abs, settings.whitelist, {
+    maxEntries: cacheTree ? 0 : 50000,
+    isCloudPlaceholder: cacheTree ? null : (p) => safeIsCloudPlaceholder(p),
+  });
+  if (res.protected) return res.reason;
+  if (res.incomplete && !cacheTree && permanent) {
+    return 'Klasör çok büyük olduğu için içi tam denetlenemedi; kalıcı silme yerine Çöp Kutusu kipini kullanın';
+  }
+  return null;
+}
+
+async function safeIsCloudPlaceholder(p, st = null) {
+  try {
+    return Boolean(await platform.isCloudPlaceholder(p, st));
+  } catch {
+    return false;
   }
 }
 
@@ -174,9 +201,20 @@ export async function cleanPaths(paths = [], options = {}) {
       continue;
     }
 
-    if (!fs.existsSync(abs)) {
+    let lst = null;
+    try {
+      lst = await fsp.lstat(abs); // kırık symlink'ler de görülür (F-06)
+    } catch {
       results.skippedCount++;
       results.skipped.push({ path: abs, reason: 'Dosya veya klasör bulunamadı' });
+      continue;
+    }
+
+    const inner = await guardTreeForDeletion(abs, lst, settings, { permanent: mode !== 'trash' });
+    if (inner) {
+      results.skippedCount++;
+      results.skipped.push({ path: abs, reason: inner });
+      writeLog('WARN', 'Korunan içerik nedeniyle silme engellendi', { path: abs, reason: inner });
       continue;
     }
 
@@ -214,18 +252,24 @@ export async function cleanPaths(paths = [], options = {}) {
   return results;
 }
 
-/** Tek bir dosyanın üzerine sıfır yazıp kalıcı olarak yok eder (Shredder). */
+/** Tek bir dosyanın üzerine sıfır yazıp kalıcı olarak yok eder (Shredder). Boyut sınırı yoktur (F-06). */
 async function overwriteAndUnlinkFile(filePath) {
   const st = await fsp.lstat(filePath);
   if (st.isSymbolicLink()) {
-    await fsp.unlink(filePath);
+    await fsp.unlink(filePath); // bağ kaldırılır, hedefe asla yazılmaz
     return 0;
   }
+  // F-02: Bulut yer tutucusunu açmak dosyayı buluttan indirir; ezmek tüm cihazlarda bozar.
+  if (await safeIsCloudPlaceholder(filePath, st)) {
+    const err = new Error('Bulutta duran (indirilmemiş) dosya öğütülmez');
+    err.code = 'OER_CLOUD';
+    throw err;
+  }
   const size = st.size || 0;
-  if (size > 0 && size <= 512 * 1024 * 1024) {
+  if (size > 0) {
     const fh = await fsp.open(filePath, 'r+');
     try {
-      const chunk = Buffer.alloc(Math.min(64 * 1024, size), 0);
+      const chunk = Buffer.alloc(Math.min(4 * 1024 * 1024, size), 0);
       let written = 0;
       while (written < size) {
         const len = Math.min(chunk.length, size - written);
@@ -256,9 +300,20 @@ export async function shredPaths(paths = [], options = {}) {
       results.skipped.push({ path: abs, reason: guard.reason });
       continue;
     }
-    if (!fs.existsSync(abs)) {
+    let lst0 = null;
+    try {
+      lst0 = await fsp.lstat(abs);
+    } catch {
       results.skippedCount++;
       results.skipped.push({ path: abs, reason: 'Bulunamadı' });
+      continue;
+    }
+    // Öğütme geri alınamaz: klasör içi tam denetlenmeli (F-01)
+    const innerBlock = await guardTreeForDeletion(abs, lst0, settings, { permanent: true });
+    if (innerBlock) {
+      results.skippedCount++;
+      results.skipped.push({ path: abs, reason: innerBlock });
+      writeLog('WARN', 'Shredder korunan içerik nedeniyle durdu', { path: abs, reason: innerBlock });
       continue;
     }
 
@@ -275,20 +330,39 @@ export async function shredPaths(paths = [], options = {}) {
       if (st.isFile() || st.isSymbolicLink()) {
         await overwriteAndUnlinkFile(abs);
       } else if (st.isDirectory()) {
+        // Her alt öğe tek tek denetlenir; korunan öğe kalırsa üst klasörler silinmez (F-01)
+        let keptAny = false;
         const walkAndShred = async (dir) => {
+          let keptHere = false;
           const list = await fsp.readdir(dir, { withFileTypes: true });
           for (const e of list) {
             const p = path.join(dir, e.name);
+            const g = isPathProtectedForDeletion(p, settings.whitelist);
+            if (g.protected || isProtectedExtension(p)) {
+              keptHere = true;
+              results.skipped.push({ path: p, reason: g.reason || 'Korunan dosya türü' });
+              continue;
+            }
             if (e.isDirectory() && !e.isSymbolicLink()) {
-              await walkAndShred(p);
+              const childKept = await walkAndShred(p);
+              if (childKept) { keptHere = true; continue; }
               await fsp.rmdir(p);
             } else {
-              await overwriteAndUnlinkFile(p);
+              try {
+                await overwriteAndUnlinkFile(p);
+              } catch (err) {
+                if (err.code !== 'OER_CLOUD') throw err;
+                keptHere = true;
+                results.skipped.push({ path: p, reason: err.message });
+              }
             }
           }
+          if (keptHere) keptAny = true;
+          return keptHere;
         };
-        await walkAndShred(abs);
-        await fsp.rmdir(abs);
+        const keptRoot = await walkAndShred(abs);
+        if (!keptRoot) await fsp.rmdir(abs);
+        if (keptAny) writeLog('WARN', 'Shredder bazı korunan öğeleri atladı', { path: abs });
       }
       results.shreddedCount++;
       results.freedBytes += m.bytes;
@@ -397,78 +471,33 @@ export async function checkGitHubUpdate(currentVersion, githubRepo = 'oerium/Cle
   }
 }
 
-/** Tek tıkla yeni sürümü indirir, SHA-256 doğrulaması yapar ve macOS/Windows üzerinde kurulumu başlatır. */
+/**
+ * Güncellemeler artık yalnızca uygulama kabuğu tarafından yapılır (tek güncelleme hattı, F-14):
+ * - macOS: Swift kabuğu (arka planda indirir, SHA-256 zorunlu, çıkışta/boşta yedekli kurulum)
+ * - Windows: Electron ana süreci (arka planda indirir, SHA-256 zorunlu, çıkışta/boşta sessiz kurulum)
+ * Arayüzden kurulum isteği gelirse kabuğa bırakılır.
+ */
 export async function installGitHubUpdate(currentVersion, githubRepo = 'oerium/Clean-My-Oer') {
-  const { execFile, spawn } = await import('node:child_process');
-  const { promisify } = await import('node:util');
-  const os = await import('node:os');
-  const { computeFileSha256 } = await import('./security.mjs');
-  const execFileAsync = promisify(execFile);
-
   const info = await checkGitHubUpdate(currentVersion, githubRepo);
-  if (!info.hasUpdate || !info.assetUrl || !info.assetName) {
-    return { ok: false, message: info.hasUpdate ? 'Bu işletim sistemi için kurulum dosyası bulunamadı.' : 'Uygulama zaten en güncel sürümde.' };
+  if (!info.hasUpdate) return { ok: false, message: 'Uygulama zaten en güncel sürümde.' };
+  return {
+    ok: true,
+    managed: true,
+    installed: false,
+    version: info.latestVersion,
+    message: `v${info.latestVersion} arka planda indirilip doğrulanıyor; uygulama boştayken veya kapanırken otomatik kurulacak.`,
+  };
+}
+
+/** SHA256SUMS.txt içinden bir dosyanın beklenen özetini bulur (tam ad eşleşmesi, fail-closed). */
+export function findExpectedSha256(sumsText, assetName) {
+  const want = String(assetName || '').trim();
+  const alt = want.replace(/\s+/g, '.');
+  for (const line of String(sumsText || '').split(/\r?\n/)) {
+    const m = line.trim().match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
+    if (!m) continue;
+    const name = m[2].trim();
+    if (name === want || name === alt || name.replace(/\s+/g, '.') === alt) return m[1].toLowerCase();
   }
-
-  const updateDir = await fsp.mkdtemp(path.join(os.default.tmpdir(), 'oer-update-'));
-  const destPath = path.join(updateDir, path.basename(info.assetName));
-
-  try {
-    await httpsFetch(info.assetUrl, destPath);
-
-    if (info.sha256Url) {
-      try {
-        const { text: sums } = await httpsFetch(info.sha256Url);
-        const line = sums.split(/\r?\n/).find((l) => l.includes(info.assetName));
-        if (line) {
-          const expected = line.trim().split(/\s+/)[0].toLowerCase();
-          const actual = (await computeFileSha256(destPath)).toLowerCase();
-          if (expected.length === 64 && actual !== expected) {
-            await fsp.rm(updateDir, { recursive: true, force: true });
-            return { ok: false, message: 'Güncelleme SHA-256 güvenlik doğrulamasından geçemedi.' };
-          }
-        }
-      } catch {
-        // SHA256SUMS okunamazsa devam edilir
-      }
-    }
-
-    if (process.platform === 'darwin') {
-      if (destPath.endsWith('.zip')) {
-        const extractDir = path.join(updateDir, 'extracted');
-        await fsp.mkdir(extractDir, { recursive: true });
-        await execFileAsync('/usr/bin/ditto', ['-xk', destPath, extractDir], { timeout: 60000 });
-        const entries = await fsp.readdir(extractDir);
-        const appName = entries.find((e) => e.endsWith('.app'));
-        if (!appName) return { ok: false, message: 'İndirilen pakette .app bulunamadı.' };
-        const newApp = path.join(extractDir, appName);
-        const targetApp = path.join('/Applications', appName);
-        try {
-          if (fs.existsSync(targetApp)) await fsp.rm(targetApp, { recursive: true, force: true });
-          await execFileAsync('/usr/bin/ditto', [newApp, targetApp], { timeout: 60000 });
-          spawn('/usr/bin/open', ['-n', targetApp], { detached: true, stdio: 'ignore' }).unref();
-          writeLog('INFO', 'macOS otomatik güncelleme kuruldu', { version: info.latestVersion });
-          return { ok: true, installed: true, version: info.latestVersion, message: `v${info.latestVersion} kuruldu ve yeniden başlatılıyor.` };
-        } catch {
-          spawn('/usr/bin/open', ['-R', newApp], { detached: true, stdio: 'ignore' }).unref();
-          return { ok: true, installed: false, version: info.latestVersion, message: `v${info.latestVersion} indirildi. Finder penceresinden Uygulamalar klasörüne sürükleyin.` };
-        }
-      } else {
-        spawn('/usr/bin/open', [destPath], { detached: true, stdio: 'ignore' }).unref();
-        return { ok: true, installed: false, version: info.latestVersion, message: `v${info.latestVersion} kurulum paketi açıldı.` };
-      }
-    }
-
-    if (process.platform === 'win32') {
-      const args = /Setup/i.test(info.assetName) ? ['/S'] : [];
-      spawn(destPath, args, { detached: true, stdio: 'ignore', windowsHide: false }).unref();
-      writeLog('INFO', 'Windows otomatik güncelleme başlatıldı', { version: info.latestVersion, file: destPath });
-      return { ok: true, installed: true, version: info.latestVersion, message: `v${info.latestVersion} indirildi ve otomatik kurulum başlatıldı.` };
-    }
-
-    return { ok: false, message: 'Bu platformda otomatik kurulum desteklenmiyor.' };
-  } catch (err) {
-    writeLog('ERROR', 'Otomatik güncelleme hatası', { error: err.message });
-    return { ok: false, message: `Güncelleme indirilemedi: ${err.message}` };
-  }
+  return null;
 }

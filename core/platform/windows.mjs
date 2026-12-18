@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Windows 10/11 Platform Adaptörü
+ * Clean My OER — Windows 10/11 Platform Adaptörü
  * - Tüm sistem çağrıları argüman dizisiyle (execFile) ve ortam değişkenleriyle ($env:OER_*) yapılır;
  *   komut enjeksiyonu ve PowerShell argüman bağlama hatası sıfırdır.
  * - Windows bulut placeholder koruması: OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS | UNPINNED (0x00100000).
@@ -11,6 +11,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { writeLog } from '../logger.mjs';
 
@@ -44,27 +45,63 @@ async function safeExec(cmd, args = [], timeout = 12000, extraEnv = null) {
   }
 }
 
-/** OneDrive / Google Drive / iCloud Windows bulut placeholder kontrolü ($env:OER_TARGET_PATH ile güvenli). */
-export async function isCloudPlaceholder(filePath) {
-  if (
-    !filePath.includes('OneDrive') &&
-    !filePath.includes('Google Drive') &&
-    !filePath.includes('iCloudDrive') &&
-    !filePath.includes('Dropbox')
-  ) {
-    return false;
-  }
+/** Kullanıcının bulut senkron kökleri (klasör adı ne olursa olsun; ortam değişkenleri + bilinen adlar). */
+function getCloudSyncRoots() {
+  const home = os.homedir();
+  const roots = [
+    process.env.OneDrive, process.env.OneDriveConsumer, process.env.OneDriveCommercial,
+    path.join(home, 'OneDrive'), path.join(home, 'Google Drive'), path.join(home, 'My Drive'),
+    path.join(home, 'iCloudDrive'), path.join(home, 'iCloud Drive'), path.join(home, 'Dropbox'), path.join(home, 'Box'),
+  ].filter(Boolean).map((p) => path.resolve(p).toLowerCase());
+  return Array.from(new Set(roots));
+}
+
+const CLOUD_NAME_MARKERS = ['onedrive', 'google drive', 'my drive', 'icloud drive', 'iclouddrive', 'dropbox', '\\box\\'];
+
+/** Yol bir bulut senkron klasörü içinde mi? (G:\\My Drive gibi sanal sürücüler dahil) */
+export function isInsideCloudSync(filePath) {
+  const lower = path.resolve(filePath).toLowerCase();
+  if (getCloudSyncRoots().some((r) => lower === r || lower.startsWith(r + path.sep))) return true;
+  return CLOUD_NAME_MARKERS.some((m) => lower.includes(m));
+}
+
+// Klasör başına TEK PowerShell çağrısı ile tüm dosya nitelikleri toplu okunur (F-12: dosya başına süreç yok)
+const attrCache = new Map(); // dir -> { at, map: Map<lowerName, attrs> }
+const ATTR_TTL_MS = 60 * 1000;
+
+async function readDirAttributes(dir) {
+  const key = dir.toLowerCase();
+  const hit = attrCache.get(key);
+  if (hit && Date.now() - hit.at < ATTR_TTL_MS) return hit.map;
   const res = await safeExec(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', '[int][System.IO.File]::GetAttributes($env:OER_TARGET_PATH)'],
-    3000,
-    { OER_TARGET_PATH: path.resolve(filePath) }
+    ['-NoProfile', '-NonInteractive', '-Command',
+      '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-ChildItem -LiteralPath $env:OER_TARGET_DIR -Force -ErrorAction SilentlyContinue | ForEach-Object { "$([int64]$_.Attributes)`t$($_.Name)" }'],
+    20000,
+    { OER_TARGET_DIR: dir }
   );
+  const map = new Map();
   if (res.ok) {
-    const attrs = Number.parseInt(res.stdout.trim(), 10);
-    if (Number.isFinite(attrs) && (attrs & CLOUD_MASK) !== 0) return true;
+    for (const line of res.stdout.split(/\r?\n/)) {
+      const tab = line.indexOf('\t');
+      if (tab <= 0) continue;
+      const attrs = Number.parseInt(line.slice(0, tab), 10);
+      if (Number.isFinite(attrs)) map.set(line.slice(tab + 1).trim().toLowerCase(), attrs);
+    }
   }
-  return false;
+  if (attrCache.size > 2000) attrCache.clear();
+  attrCache.set(key, { at: Date.now(), map });
+  return map;
+}
+
+/** OneDrive / Google Drive / iCloud / Dropbox Windows bulut yer tutucusu kontrolü (klasör adından bağımsız, nitelik bitleriyle). */
+export async function isCloudPlaceholder(filePath) {
+  const abs = path.resolve(filePath);
+  if (!isInsideCloudSync(abs)) return false;
+  const map = await readDirAttributes(path.dirname(abs));
+  const attrs = map.get(path.basename(abs).toLowerCase());
+  if (attrs === undefined) return false;
+  return (attrs & CLOUD_MASK) !== 0;
 }
 
 export function getActualDiskBytes(st) {
@@ -72,7 +109,24 @@ export function getActualDiskBytes(st) {
   return st.size || 0;
 }
 
+/** os.cpus() iki örnek arasındaki fark ile gerçek CPU kullanım yüzdesi (F-19: sabit %0 yerine). */
+async function sampleCpuPercent(ms = 300) {
+  const snap = () => (os.cpus() || []).reduce((acc, c) => {
+    const t = c.times;
+    acc.idle += t.idle;
+    acc.total += t.user + t.nice + t.sys + t.idle + t.irq;
+    return acc;
+  }, { idle: 0, total: 0 });
+  const a = snap();
+  await new Promise((r) => setTimeout(r, ms));
+  const b = snap();
+  const total = b.total - a.total;
+  if (total <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((1 - (b.idle - a.idle) / total) * 100)));
+}
+
 export async function getSystemStats() {
+  const cpuPercentPromise = sampleCpuPercent();
   const totalMem = os.totalmem();
   const freeMem = os.freemem();
   const usedMem = Math.max(0, totalMem - freeMem);
@@ -106,7 +160,7 @@ export async function getSystemStats() {
     uptimeSec: Math.round(os.uptime()),
     cpuModel: cpus[0]?.model || 'x64 CPU',
     cpuCores: cpus.length,
-    cpuPercent: 0,
+    cpuPercent: await cpuPercentPromise,
     memTotal: totalMem,
     memUsed: usedMem,
     memFree: freeMem,
@@ -128,6 +182,10 @@ export async function getSecurityShields() {
     6000
   );
   const [defenderRaw = '', fwCountRaw = '0'] = (ps.stdout || '').trim().split('|');
+  // F-19: UAC durumu kayıt defterinden okunur (sabit "açık" değil)
+  const uacQuery = await safeExec('reg.exe', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', '/v', 'EnableLUA'], 4000);
+  const uacMatch = /EnableLUA\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(uacQuery.stdout || '');
+  const uacOn = uacMatch ? Number.parseInt(uacMatch[1], 16) !== 0 : uacQuery.ok;
   const defenderOn = defenderRaw.toLowerCase() === 'true';
   const fwOn = Number(fwCountRaw) > 0;
 
@@ -147,8 +205,8 @@ export async function getSecurityShields() {
     {
       id: 'uac',
       name: 'Kullanıcı Hesabı Denetimi (UAC)',
-      enabled: true,
-      detail: 'Standart Windows güvenlik katmanı aktif',
+      enabled: uacOn,
+      detail: uacOn ? 'Standart Windows güvenlik katmanı aktif' : 'UAC kapalı: yönetici işlemleri onaysız çalışabilir',
     },
   ];
 }
@@ -187,11 +245,13 @@ export async function moveToTrash(targetPath, opts = {}) {
   if (res.ok && !fs.existsSync(abs)) return { ok: true, method: 'recycle-bin' };
 
   if (opts.allowAdminPrompt && isAppDir) {
-    const tmpScript = path.join(os.tmpdir(), `oer_uac_trash_${Date.now()}.ps1`);
-    const escapedLiteral = abs.replaceAll("'", "''");
+    // F-08: Tahmin edilemeyen özel klasör + rastgele ad; yol Base64 ile taşınır (Unicode ‘ ’ tırnak riski yok)
+    const privDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'oer-uac-'));
+    const tmpScript = path.join(privDir, `${crypto.randomBytes(16).toString('hex')}.ps1`);
+    const b64Path = Buffer.from(abs, 'utf8').toString('base64');
     const elevatedBody = [
       'Add-Type -AssemblyName Microsoft.VisualBasic',
-      `$p = '${escapedLiteral}'`,
+      `$p = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Path}'))`,
       'Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue',
       'if (Test-Path -LiteralPath $p -PathType Container) {',
       "  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin')",
@@ -214,7 +274,7 @@ export async function moveToTrash(targetPath, opts = {}) {
       writeLog('WARN', 'Windows UAC uygulama kaldırma başarısız', { path: abs, error: msg });
       return { ok: false, error: msg };
     } finally {
-      await fsp.rm(tmpScript, { force: true }).catch(() => {});
+      await fsp.rm(privDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 

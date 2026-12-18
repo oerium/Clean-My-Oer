@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Standart Rotasyonlu Loglayıcı
+ * Clean My OER — Standart Rotasyonlu Loglayıcı
  * macOS: ~/Library/Logs/OERTemizlikRobotu/app.log
  * Windows: %LocalAppData%\OERTemizlikRobotu\Logs\app.log
  */

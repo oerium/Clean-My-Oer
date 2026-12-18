@@ -2,7 +2,9 @@
   <a href="README.md">🇬🇧 English</a> | <strong>🇹🇷 Türkçe</strong>
 </p>
 
-# Clean My OER — OER Temizlik Robotu
+# Clean My OER
+
+> Eski adı: *OER Temizlik Robotu*. Kurulu sürümler kendiliğinden yeni ada geçer.
 
 **macOS (Apple Silicon & Intel)** ve **Windows 10/11 (64-bit)** için sıfırdan yeniden tasarlanmış, %100 yerel, açık kaynaklı ve yüksek güvenlikli sistem temizleme, **Alan Merceği (Space Lens)** ve bakım uygulaması (`oerium/Clean-My-Oer`).
 

@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Çift Katmanlı Otomatik Güvenlik, Çökme & UX Test Paketi
+ * Clean My OER — Çift Katmanlı Otomatik Güvenlik, Çökme & UX Test Paketi
  * Sıfır harici bağımlılık; doğrudan `node tests/run_all_tests.mjs` ile çalışır.
  */
 
@@ -100,8 +100,10 @@ await runTest('GitHub Actions release.yml macOS için macos-15 ve Windows için 
   assert.equal((yml.includes('runs-on: macos-latest') || yml.includes('runs-on: macos-15')), true, 'macos-15 eksik');
   assert.equal(yml.includes('runs-on: windows-latest'), true, 'windows-latest eksik');
   assert.equal(yml.includes('macos-14'), false, 'Eski macos-14 kullanılmamalı');
-  assert.equal(yml.includes('installerIcon = "assets/AppIcon.ico"'), true, 'NSIS installerIcon eksik');
-  assert.equal(yml.includes('uninstallerIcon = "assets/AppIcon.ico"'), true, 'NSIS uninstallerIcon eksik');
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+  assert.equal(pkg.build.nsis.installerIcon, 'assets/AppIcon.ico', 'NSIS installerIcon eksik');
+  assert.equal(pkg.build.nsis.uninstallerIcon, 'assets/AppIcon.ico', 'NSIS uninstallerIcon eksik');
+  assert.equal(/gh release delete[\s\S]*\.\[5:\]|\.\[5:\][\s\S]*gh release delete/.test(yml), true, 'Son 5 sürüm korunmalı');
 });
 
 await runTest('Windows adaptörü bozuk PowerShell -Command $args[0] kalıbını kullanmıyor ($env:OER_* zorunlu)', async () => {
@@ -145,15 +147,6 @@ await runTest('ui/index.html içindeki TÜM yan menü butonlarının ui/app.js v
     assert.equal(Boolean(I18N.tr.nav[v]), true, `I18N.tr.nav eksik: ${v}`);
     assert.equal(Boolean(I18N.en.nav[v]), true, `I18N.en.nav eksik: ${v}`);
   }
-});
-
-await runTest('macOS ve Windows yönetici onaylı uygulama kaldırma ve otomatik güncelleyici paritesi tam', async () => {
-  const mac = fs.readFileSync(path.join(ROOT_DIR, 'core/platform/macos.mjs'), 'utf8');
-  const win = fs.readFileSync(path.join(ROOT_DIR, 'core/platform/windows.mjs'), 'utf8');
-  const srv = fs.readFileSync(path.join(ROOT_DIR, 'core/server.mjs'), 'utf8');
-  assert.equal(mac.includes('with administrator privileges'), true, 'macOS yönetici onayı eksik');
-  assert.equal(win.includes('-Verb RunAs') && win.includes('Stop-Process'), true, 'Windows UAC yönetici onayı eksik');
-  assert.equal(srv.includes("POST /api/update/install"), true, 'Otomatik güncelleme rotası eksik');
 });
 
 await runTest('macOS ve Windows yönetici onaylı uygulama kaldırma ve otomatik güncelleyici paritesi tam', async () => {
@@ -433,6 +426,104 @@ try {
   });
 } finally {
   await fsp.rm(sandboxDir, { recursive: true, force: true });
+}
+
+
+console.log('\n=== 5. v3.1 VERİ KAYBI, GÜNCELLEYİCİ & EŞLEŞME REGRESYON TESTLERİ ===');
+{
+  const { findExpectedSha256 } = await import('../core/cleaner.mjs');
+  const { matchesAppLeftover } = await import('../core/scanners.mjs');
+  const { findProtectedInside, getHardLockedTrees } = await import('../core/security.mjs');
+  const { getBusyState, dispatchApi } = await import('../core/server.mjs');
+  const regDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'oer-reg-'));
+  const prevCfg = process.env.OER_CONFIG_DIR;
+  process.env.OER_CONFIG_DIR = path.join(regDir, 'cfg');
+
+  await runTest('F-01: İçinde .prproj olan klasör temizlik ve öğütücüde silinmiyor', async () => {
+    const proj = path.join(regDir, 'Projeler', 'Reklam');
+    await fsp.mkdir(proj, { recursive: true });
+    await fsp.writeFile(path.join(proj, 'kurgu.prproj'), 'proje');
+    await fsp.writeFile(path.join(proj, 'render.tmp'), Buffer.alloc(1024));
+    const c = await cleanPaths([path.join(regDir, 'Projeler')], { dryRun: false, mode: 'permanent' });
+    assert.equal(c.cleanedCount, 0);
+    assert.equal(fs.existsSync(path.join(proj, 'kurgu.prproj')), true);
+    const s2 = await shredPaths([path.join(regDir, 'Projeler')], { dryRun: false });
+    assert.equal(s2.shreddedCount, 0);
+    assert.equal(fs.existsSync(path.join(proj, 'kurgu.prproj')), true);
+  });
+
+  await runTest('F-01: Beyaz listedeki alt klasörün üst klasörü silinmiyor', async () => {
+    const parent = path.join(regDir, 'Ust');
+    const keep = path.join(parent, 'Korunan');
+    await fsp.mkdir(keep, { recursive: true });
+    await fsp.writeFile(path.join(keep, 'onemli.txt'), 'x');
+    saveSettings({ whitelist: [keep] });
+    const c = await cleanPaths([parent], { dryRun: false, mode: 'permanent' });
+    assert.equal(c.cleanedCount, 0);
+    assert.equal(fs.existsSync(path.join(keep, 'onemli.txt')), true);
+    const r = await findProtectedInside(parent, [keep]);
+    assert.equal(r.protected, true);
+    saveSettings({ whitelist: [] });
+  });
+
+  await runTest('F-06: Kırık symlink temizlenebiliyor ve 512 MB sınırı kaldırıldı', async () => {
+    const link = path.join(regDir, 'kirik-bag');
+    try { await fsp.symlink(path.join(regDir, 'yok-hedef'), link); } catch { return; }
+    const c = await cleanPaths([link], { dryRun: false, mode: 'permanent' });
+    assert.equal(c.cleanedCount, 1);
+    const src = fs.readFileSync(path.join(ROOT_DIR, 'core/cleaner.mjs'), 'utf8');
+    assert.equal(src.includes('512 * 1024 * 1024'), false);
+  });
+
+  await runTest('F-07: SHA256SUMS eşleşmesi tam ad ile ve fail-closed', async () => {
+    const sums = `${'a'.repeat(64)}  Clean-My-OER-3.1.0-macOS-Universal.zip\n${'b'.repeat(64)} *Clean-My-OER-Setup-3.1.0.exe\n`;
+    assert.equal(findExpectedSha256(sums, 'Clean-My-OER-Setup-3.1.0.exe'), 'b'.repeat(64));
+    assert.equal(findExpectedSha256(sums, 'Setup.exe'), null);
+    assert.equal(findExpectedSha256('', 'x.zip'), null);
+  });
+
+  await runTest('F-05: Kısa uygulama adları alakasız klasörlerle eşleşmiyor', async () => {
+    assert.equal(matchesAppLeftover('Search', 'Arc'), false);
+    assert.equal(matchesAppLeftover('OneDrive', 'One'), false);
+    assert.equal(matchesAppLeftover('Programs', 'Pro'), false);
+    assert.equal(matchesAppLeftover('Arc', 'Arc'), true);
+    assert.equal(matchesAppLeftover('com.google.Chrome.helper', 'Google Chrome', 'com.google.Chrome'), true);
+  });
+
+  await runTest('F-03: Kilitli sistem ağaçları genişletildi', async () => {
+    const trees = getHardLockedTrees().join('|');
+    if (process.platform === 'darwin') assert.match(trees, /Library\/Mail/);
+    if (process.platform === 'win32') assert.match(trees, /\\Windows$|\\Windows\|/i);
+    assert.ok(trees.length > 0);
+  });
+
+  await runTest('F-14: Çekirdek meşguliyet durumu raporlanıyor', async () => {
+    const st = await dispatchApi('GET /api/busy');
+    assert.equal(typeof st.busy, 'boolean');
+    assert.equal(getBusyState().busy, false);
+  });
+
+  await runTest('F-09: API anahtarı URL sorgusundan kabul edilmiyor', async () => {
+    const src = fs.readFileSync(path.join(ROOT_DIR, 'core/server.mjs'), 'utf8');
+    assert.equal(/query\.token\s*\|\|\s*''/.test(src.split("pathname.startsWith('/api/')")[1]?.slice(0, 600) || ''), false);
+    assert.match(src, /nonce-\$\{nonce\}/);
+    assert.equal(src.includes("'unsafe-inline'; style"), false);
+  });
+
+  await runTest('F-04: Çöp Kutusu kipinde kalıcı silme yedeği yok', async () => {
+    const src = fs.readFileSync(path.join(ROOT_DIR, 'core/platform/macos.mjs'), 'utf8');
+    assert.equal(src.includes('|| /bin/rm -rf'), false);
+  });
+
+  await runTest('Sürüm dosyaları tutarlı ve kök package.json mevcut (F-18)', async () => {
+    const v = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8')).version;
+    const p = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+    assert.equal(p.version, v);
+    assert.equal(p.build.appId, 'com.oer.temizlikrobotu');
+  });
+
+  if (prevCfg === undefined) delete process.env.OER_CONFIG_DIR; else process.env.OER_CONFIG_DIR = prevCfg;
+  await fsp.rm(regDir, { recursive: true, force: true });
 }
 
 console.log(`\n=== SONUÇ: ${passed} / ${passed + failed} TEST BAŞARILI ===`);

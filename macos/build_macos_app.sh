@@ -4,12 +4,12 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('$ROOT_DIR/version.json','utf8')).version)")"
 BUILD_NUM="$(node -e "console.log(JSON.parse(require('fs').readFileSync('$ROOT_DIR/version.json','utf8')).build)")"
-APP_NAME="OER Temizlik Robotu"
+APP_NAME="Clean My OER"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
 ASSETS_DIR="$ROOT_DIR/assets"
 
-echo "==> OER Temizlik Robotu v${VERSION} (Build ${BUILD_NUM}) macOS Native Derleme Başlıyor..."
+echo "==> Clean My OER v${VERSION} (Build ${BUILD_NUM}) macOS Native Derleme Başlıyor..."
 mkdir -p "$DIST_DIR" "$ASSETS_DIR"
 
 # 1. İkonları saf Swift ile doğrudan üret (AppIcon.icns + AppIcon.ico + icon_1024.png)
@@ -25,13 +25,13 @@ TMP_BIN_DIR="$DIST_DIR/_bin_tmp"
 rm -rf "$TMP_BIN_DIR"
 mkdir -p "$TMP_BIN_DIR"
 
-swiftc -O -target arm64-apple-macos14.0 \
+swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
   -framework Cocoa \
   -framework WebKit \
   "$ROOT_DIR/macos/OERTemizlikRobotu.swift" \
   -o "$TMP_BIN_DIR/OERTemizlikRobotu-arm64"
 
-swiftc -O -target x86_64-apple-macos14.0 \
+swiftc -O -swift-version 5 -target x86_64-apple-macos14.0 \
   -framework Cocoa \
   -framework WebKit \
   "$ROOT_DIR/macos/OERTemizlikRobotu.swift" \
@@ -47,6 +47,26 @@ cp -R "$ROOT_DIR/core" "$APP_BUNDLE/Contents/Resources/app/core"
 cp -R "$ROOT_DIR/ui" "$APP_BUNDLE/Contents/Resources/app/ui"
 cp "$ROOT_DIR/version.json" "$APP_BUNDLE/Contents/Resources/app/version.json"
 cp "$ASSETS_DIR/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+
+# 4b. F-10: Gömülü Node.js (Universal: arm64 + x86_64) — Node kurulu olmayan Mac'lerde de çalışır
+NODE_DIST="${NODE_DIST:-https://nodejs.org/dist/latest-v22.x}"
+NODE_TMP="$DIST_DIR/_node_tmp"
+rm -rf "$NODE_TMP"; mkdir -p "$NODE_TMP"
+curl -fsSL --retry 3 "$NODE_DIST/SHASUMS256.txt" -o "$NODE_TMP/SHASUMS256.txt"
+for arch in arm64 x64; do
+  file="$(awk -v a="darwin-$arch.tar.gz" '$2 ~ a"$" {print $2; exit}' "$NODE_TMP/SHASUMS256.txt")"
+  [ -n "$file" ] || { echo "Node.js $arch paketi bulunamadı"; exit 1; }
+  curl -fsSL --retry 3 "$NODE_DIST/$file" -o "$NODE_TMP/$file"
+  (cd "$NODE_TMP" && grep " $file\$" SHASUMS256.txt | shasum -a 256 -c -)
+  tar -xzf "$NODE_TMP/$file" -C "$NODE_TMP"
+  cp "$NODE_TMP/${file%.tar.gz}/bin/node" "$NODE_TMP/node-$arch"
+done
+mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
+lipo -create -output "$APP_BUNDLE/Contents/Resources/bin/node" "$NODE_TMP/node-arm64" "$NODE_TMP/node-x64"
+chmod 755 "$APP_BUNDLE/Contents/Resources/bin/node"
+codesign --force --sign - "$APP_BUNDLE/Contents/Resources/bin/node"
+"$APP_BUNDLE/Contents/Resources/bin/node" -e "console.log('Gömülü Node.js', process.version, process.arch)"
+rm -rf "$NODE_TMP"
 
 # 5. Info.plist (dinamik sürüm, doğru ikon, Retina desteği)
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
@@ -86,9 +106,14 @@ EOF
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
+# 6b. Paket yapısı denetimi (güncelleyici bu dosyaları şart koşar)
+test -x "$APP_BUNDLE/Contents/Resources/bin/node"
+test -f "$APP_BUNDLE/Contents/Resources/app/core/server.mjs"
+"$APP_BUNDLE/Contents/Resources/bin/node" --check "$APP_BUNDLE/Contents/Resources/app/core/server.mjs"
+
 # 7. .zip ve .dmg paketlerini üret (Universal)
-ZIP_OUT="$DIST_DIR/OER-Temizlik-Robotu-${VERSION}-macOS-Universal.zip"
-DMG_OUT="$DIST_DIR/OER-Temizlik-Robotu-${VERSION}-macOS-Universal.dmg"
+ZIP_OUT="$DIST_DIR/Clean-My-OER-${VERSION}-macOS-Universal.zip"
+DMG_OUT="$DIST_DIR/Clean-My-OER-${VERSION}-macOS-Universal.dmg"
 rm -f "$ZIP_OUT" "$DMG_OUT"
 
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_OUT"

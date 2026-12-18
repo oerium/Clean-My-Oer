@@ -44,6 +44,7 @@ html, body {
 /* Sidebar */
 .sidebar {
   background: var(--sidebar);
+  color: var(--sidebar-text, var(--text));
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -533,3 +534,7 @@ html, body {
   .spacelens-layout { grid-template-columns: 1fr; }
   .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* F-19: yan menü metinleri özel arka plan rengine göre kontrastlı */
+.sidebar .nav-btn:not(.active) { color: var(--sidebar-text, var(--text)); }
+.sidebar .nav-group, .sidebar .muted, .sidebar-footer { color: var(--sidebar-muted, var(--muted)); }

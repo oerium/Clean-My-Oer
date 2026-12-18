@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Kalıcı Ayarlar, Tema Stüdyosu & İstisna Listesi (Whitelist)
+ * Clean My OER — Kalıcı Ayarlar, Tema Stüdyosu & İstisna Listesi (Whitelist)
  */
 
 import fs from 'node:fs';

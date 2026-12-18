@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — macOS Platform Adaptörü
+ * Clean My OER — macOS Platform Adaptörü
  * - Tüm sistem çağrıları argüman dizisiyle (execFile) yapılır; kabuk enjeksiyonu sıfırdır.
  * - APFS SF_DATALESS (0x40000000) & blocks==0 kontrolü ile bulut dosyalarını ASLA indirtmez.
  * - Çöp Kutusu taşıma AppleScript Finder köprüsüyle güvenli ve geri alınabilir yapılır.
@@ -228,7 +228,8 @@ export async function moveToTrash(targetPath, opts = {}) {
           '-e', 'on run argv',
           '-e', 'set srcPath to item 1 of argv',
           '-e', 'set dstPath to item 2 of argv',
-          '-e', 'do shell script "/bin/mv -f " & quoted form of srcPath & " " & quoted form of dstPath & " 2>/dev/null || /bin/rm -rf " & quoted form of srcPath with administrator privileges',
+          // F-04: Çöp Kutusu seçildiyse taşıma başarısız olsa bile ASLA kalıcı silme (rm -rf) yapılmaz
+          '-e', 'do shell script "/bin/mv -f " & quoted form of srcPath & " " & quoted form of dstPath with administrator privileges',
           '-e', 'end run',
           abs,
           dest,

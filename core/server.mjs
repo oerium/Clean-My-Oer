@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Sertleştirilmiş Yerel 127.0.0.1 HTTP Köprüsü
+ * Clean My OER — Sertleştirilmiş Yerel 127.0.0.1 HTTP Köprüsü
  *
  * Yalnızca Native macOS Swift/WKWebView kabuğu ve otomatik entegrasyon testleri için kullanılır
  * (Windows/macOS Electron kabuğunda doğrudan IPC kullanılır, HTTP portu bile açılmaz).
@@ -14,6 +14,7 @@
  */
 
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -41,6 +42,7 @@ import {
   scanLargeAndDuplicates,
 } from './scanners.mjs';
 import { cleanPaths, shredPaths, checkGitHubUpdate, installGitHubUpdate } from './cleaner.mjs';
+import { startScheduler, isSchedulerRunning } from './scheduler.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -51,7 +53,7 @@ function loadVersionManifest() {
   try {
     return JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
   } catch {
-    return { name: 'OER Temizlik Robotu', version: '3.0.0', build: 300, githubRepo: 'oerium/Clean-My-Oer' };
+    return { name: 'Clean My OER', version: '3.0.0', build: 300, githubRepo: 'oerium/Clean-My-Oer' };
   }
 }
 
@@ -101,8 +103,32 @@ function readJsonBody(req) {
   });
 }
 
+// Meşguliyet sayacı: tarama/temizlik sürerken kabuk güncelleyicisi uygulamayı kapatmaz (F-14)
+let busyCount = 0;
+let lastActivityAt = Date.now();
+const NON_BUSY_ROUTES = new Set(['GET /api/busy', 'GET /api/meta', 'GET /api/stats', 'GET /api/settings', 'GET /api/logs', 'GET /api/update/check']);
+
+export function getBusyState() {
+  const busy = busyCount > 0 || isSchedulerRunning();
+  return { busy, active: busyCount, idleMs: busy ? 0 : Date.now() - lastActivityAt };
+}
+
+export { startScheduler };
+
 /** API yönlendirici — hem HTTP sunucusu hem Electron IPC aynı çekirdek fonksiyonları kullanır. */
 export async function dispatchApi(route, payload = {}, query = {}) {
+  if (route === 'GET /api/busy') return getBusyState();
+  const tracked = !NON_BUSY_ROUTES.has(route);
+  if (tracked) busyCount += 1;
+  try {
+    return await dispatchApiInner(route, payload, query);
+  } finally {
+    if (tracked) busyCount = Math.max(0, busyCount - 1);
+    lastActivityAt = Date.now();
+  }
+}
+
+async function dispatchApiInner(route, payload = {}, query = {}) {
   const manifest = loadVersionManifest();
   switch (route) {
     case 'GET /api/meta':
@@ -204,10 +230,10 @@ export function createRequestHandler({ token, getPort }) {
       const query = Object.fromEntries(urlObj.searchParams.entries());
 
       if (pathname.startsWith('/api/')) {
+        // F-09: API anahtarı yalnızca başlıktan kabul edilir (URL/log/Referer sızıntısı yok)
         const reqToken =
           req.headers['x-auth-token'] ||
           req.headers['x-session-token'] ||
-          query.token ||
           '';
         if (!constantTimeTokenEqual(String(reqToken), token)) {
           sendJson(res, 403, { error: 'Yetkisiz API isteği' });
@@ -241,11 +267,16 @@ export function createRequestHandler({ token, getPort }) {
           res.end('403 Forbidden: Geçerli oturum anahtarı gerekli.');
           return;
         }
-        const html = fs.readFileSync(safePath, 'utf8').replaceAll('__SESSION_TOKEN__', token);
+        // F-09: satır içi betik yalnızca her yanıtta değişen nonce ile çalışır ('unsafe-inline' yok)
+        const nonce = crypto.randomBytes(16).toString('base64');
+        const html = fs.readFileSync(safePath, 'utf8')
+          .replaceAll('__SESSION_TOKEN__', token)
+          .replaceAll('__CSP_NONCE__', nonce);
         res.writeHead(200, {
           'Content-Type': contentType,
           'Cache-Control': 'no-store',
-          'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;",
+          'Referrer-Policy': 'no-referrer',
+          'Content-Security-Policy': `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none';`,
           'X-Content-Type-Options': 'nosniff',
         });
         res.end(html);
@@ -289,6 +320,7 @@ export function startLocalServer(opts = {}) {
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   startLocalServer().then(({ port, token }) => {
     process.stdout.write(`${JSON.stringify({ ready: true, port, token })}\n`);
+    startScheduler({ isBusy: () => busyCount > 0 });
   }).catch((err) => {
     process.stderr.write(`Sunucu başlatılamadı: ${err.message}\n`);
     process.exit(1);

@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Güvenli Electron Preload Köprüsü
+ * Clean My OER — Güvenli Electron Preload Köprüsü
  * Yalnızca tanımlı 4 IPC fonksiyonunu arayüze açar; Node API sızıntısı sıfırdır.
  */
 
@@ -11,4 +11,5 @@ contextBridge.exposeInMainWorld('OERBridge', {
   pickDirectory: () => ipcRenderer.invoke('oer:pick-directory'),
   pickFiles: () => ipcRenderer.invoke('oer:pick-files'),
   openExternal: (url) => ipcRenderer.invoke('oer:open-external', url),
+  checkUpdate: () => ipcRenderer.invoke('oer:update-check'),
 });

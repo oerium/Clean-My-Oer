@@ -1,0 +1,29 @@
+name: CI (her push ve PR)
+
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['v*']
+  pull_request:
+
+jobs:
+  test:
+    name: Testler (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: node scripts/check-version.mjs
+      - run: node tests/run_all_tests.mjs
+      - name: Tüm JS dosyalarında sözdizimi denetimi
+        shell: bash
+        run: for f in core/*.mjs core/platform/*.mjs electron/*.js ui/*.js scripts/*.mjs; do node --check "$f"; done
+      - name: macOS kabuğunu derle (yalnızca macOS)
+        if: runner.os == 'macOS'
+        run: swiftc -O -swift-version 5 -target x86_64-apple-macos14.0 -framework Cocoa -framework WebKit macos/OERTemizlikRobotu.swift -o /tmp/oer-shell

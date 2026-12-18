@@ -1,4 +1,4 @@
-// OER Temizlik Robotu v3 — Saf Swift Retina Squircle İkon Üreticisi (.icns + .ico + .png)
+// Clean My OER — Saf Swift Retina Squircle İkon Üreticisi (.icns + .ico + .png)
 // Özgün temizlik süpürgesi + parıltı yıldızları tasarımı (harf yok, dış araç/iconutil gerektirmez).
 
 import Cocoa

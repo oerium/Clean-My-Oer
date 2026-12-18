@@ -1,44 +1,139 @@
-// OER Temizlik Robotu v3 — Native macOS AppKit + WKWebView Kabuğu
-// Sıfır zorunlu unwrap (!), isReleasedWhenClosed = false (Dock çökmesi yok),
-// arka plan kuyruğunda asenkron Node çekirdek başlatıcı (deadlock sıfır).
+// Clean My OER — Native macOS AppKit + WKWebView Kabuğu
+// - Gömülü Node.js çekirdeği (Contents/Resources/bin/node), stderr günlüğe yazılır (pipe kilitlenmesi yok)
+// - Tek güncelleme hattı: arka planda indirir, SHA-256 ZORUNLU (fail-closed), Zip-Slip ve imza denetimi,
+//   işlem sürerken asla kapatmaz; uygulama kapanırken veya arka planda boştayken yedekli (geri alınabilir) kurar.
+// - Eski "OER Temizlik Robotu.app" adından "Clean My OER.app" adına kendiliğinden geçiş.
 
 import Cocoa
 import CryptoKit
 import WebKit
 
-final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate {
-    private var window: NSWindow?
-    private var webView: WKWebView?
-    private var serverProcess: Process?
-    private var updateTimer: Timer?
-    private var isUpdating = false
-    private let bgQueue = DispatchQueue(label: "com.oer.temizlikrobotu.backend", qos: .userInitiated)
-    private let githubRepo = "oerium/Clean-My-Oer"
+private let kAppDisplayName = "Clean My OER"
+private let kAppBundleFileName = "Clean My OER.app"
+private let kLegacyBundleFileNames = ["OER Temizlik Robotu.app"]
+private let kGithubRepo = "oerium/Clean-My-Oer"
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        setupMainMenu()
-        createWindow()
-        startBackendAndLoadUI()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-            self?.checkAndAutoUpdate(interactive: false)
-        }
-        updateTimer = Timer.scheduledTimer(withTimeInterval: 4 * 3600, repeats: true) { [weak self] _ in
-            self?.checkAndAutoUpdate(interactive: false)
+// MARK: - Günlük
+
+enum OERLog {
+    static let dir: URL = {
+        let d = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/OERTemizlikRobotu", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+    static let shellLog = dir.appendingPathComponent("shell.log")
+    static let backendLog = dir.appendingPathComponent("backend.log")
+    private static let queue = DispatchQueue(label: "com.oer.temizlikrobotu.log")
+
+    static func write(_ message: String) {
+        queue.async {
+            let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+            rotateIfNeeded(shellLog)
+            if let h = try? FileHandle(forWritingTo: shellLog) {
+                h.seekToEndOfFile()
+                h.write(Data(line.utf8))
+                try? h.close()
+            } else {
+                try? Data(line.utf8).write(to: shellLog)
+            }
         }
     }
 
+    static func rotateIfNeeded(_ url: URL, limit: Int = 2 * 1024 * 1024) {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int, size > limit else { return }
+        let old = url.appendingPathExtension("1")
+        try? FileManager.default.removeItem(at: old)
+        try? FileManager.default.moveItem(at: url, to: old)
+    }
+}
+
+// MARK: - Uygulama
+
+final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
+    private var window: NSWindow?
+    private var webView: WKWebView?
+    private var serverProcess: Process?
+    private var backendPort: Int?
+    private var backendToken: String?
+    private var uiLoaded = false
+    private let bgQueue = DispatchQueue(label: "com.oer.temizlikrobotu.backend", qos: .userInitiated)
+    let updater = OERUpdater(repo: kGithubRepo)
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if migrateBundleNameIfNeeded() { return } // yeni adla yeniden açılıyor
+        cleanupLegacyCopies()
+        setupMainMenu()
+        createWindow()
+        startBackendAndLoadUI()
+        updater.delegate = self
+        updater.start()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            window?.makeKeyAndOrderFront(nil)
-        }
+        if !flag { window?.makeKeyAndOrderFront(nil) }
         return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if let proc = serverProcess, proc.isRunning {
-            proc.terminate()
+        // Hazır bekleyen güncelleme varsa uygulama kapanırken sessizce kurulur (yeniden açılmaz)
+        updater.applyStagedUpdateOnQuit()
+        if let proc = serverProcess, proc.isRunning { proc.terminate() }
+    }
+
+    // MARK: Ad geçişi (OER Temizlik Robotu -> Clean My OER)
+
+    /// Eski adla kurulu paket kendini "Clean My OER.app" olarak yeniden adlandırır ve yeni yoldan açılır.
+    private func migrateBundleNameIfNeeded() -> Bool {
+        let current = Bundle.main.bundleURL
+        guard kLegacyBundleFileNames.contains(current.lastPathComponent) else { return false }
+        let target = current.deletingLastPathComponent().appendingPathComponent(kAppBundleFileName)
+        let fm = FileManager.default
+        guard fm.isWritableFile(atPath: current.deletingLastPathComponent().path) else { return false }
+        if fm.fileExists(atPath: target.path) {
+            // Yeni adlı kopya zaten varsa ve en az bu sürüm kadar yeniyse ona geç, eskiyi Çöp Kutusuna at
+            let otherVersion = Bundle(url: target)?.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+            let myVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+            if OERUpdater.isNewer(myVersion, than: otherVersion) { return false }
+            NSWorkspace.shared.recycle([current], completionHandler: nil)
+            NSWorkspace.shared.openApplication(at: target, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+            NSApp.terminate(nil)
+            return true
+        }
+        do {
+            try fm.moveItem(at: current, to: target)
+            OERLog.write("Paket adı güncellendi: \(current.lastPathComponent) -> \(kAppBundleFileName)")
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.createsNewApplicationInstance = true
+            NSWorkspace.shared.openApplication(at: target, configuration: cfg) { _, _ in
+                DispatchQueue.main.async { NSApp.terminate(nil) }
+            }
+            return true
+        } catch {
+            OERLog.write("Paket adı güncellenemedi: \(error.localizedDescription)")
+            return false
         }
     }
+
+    /// Eski güncelleyicinin yanına kurduğu eski adlı kopyayı (aynı Bundle ID, daha eski/aynı sürüm) Çöp Kutusuna taşır.
+    private func cleanupLegacyCopies() {
+        let current = Bundle.main.bundleURL
+        guard current.lastPathComponent == kAppBundleFileName else { return }
+        let myId = Bundle.main.bundleIdentifier
+        let myVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+        for name in kLegacyBundleFileNames {
+            let legacy = current.deletingLastPathComponent().appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: legacy.path),
+                  let b = Bundle(url: legacy), b.bundleIdentifier == myId else { continue }
+            let v = b.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+            if !OERUpdater.isNewer(v, than: myVersion) {
+                NSWorkspace.shared.recycle([legacy], completionHandler: nil)
+                OERLog.write("Eski kopya Çöp Kutusuna taşındı: \(legacy.path)")
+            }
+        }
+    }
+
+    // MARK: Menü ve pencere
 
     private func setupMainMenu() {
         let mainMenu = NSMenu()
@@ -46,11 +141,11 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         mainMenu.addItem(appMenuItem)
 
         let appMenu = NSMenu()
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.0.0"
-        appMenu.addItem(withTitle: "OER Temizlik Robotu v\(version)", action: nil, keyEquivalent: "")
+        appMenu.addItem(withTitle: "\(kAppDisplayName) v\(OERUpdater.currentVersion)", action: nil, keyEquivalent: "")
         appMenu.addItem(withTitle: "Güncellemeleri Kontrol Et…", action: #selector(handleManualUpdateCheck), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Günlük Klasörünü Aç", action: #selector(openLogsFolder), keyEquivalent: "")
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "Çıkış", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "\(kAppDisplayName) Uygulamasından Çık", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
 
         let editMenuItem = NSMenuItem()
@@ -62,6 +157,13 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         editMenu.addItem(withTitle: "Tümünü Seç", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
 
+        let windowMenuItem = NSMenuItem()
+        mainMenu.addItem(windowMenuItem)
+        let windowMenu = NSMenu(title: "Pencere")
+        windowMenu.addItem(withTitle: "Küçült", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Kapat", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenuItem.submenu = windowMenu
+
         NSApp.mainMenu = mainMenu
     }
 
@@ -69,7 +171,7 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         let rect = NSRect(x: 0, y: 0, width: 1220, height: 780)
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         let win = NSWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
-        win.title = "OER Temizlik Robotu"
+        win.title = kAppDisplayName
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
         win.isMovableByWindowBackground = true
@@ -81,6 +183,18 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        // F-17: Dosya/klasör seçici köprüsü (Parçalayıcı "Dosya Seç" ve İstisna Listesi macOS'ta da çalışır)
+        let bridgeJS = """
+        window.OERNative = {
+          mode: 'macos-native',
+          pickFiles: () => window.webkit.messageHandlers.oerNative.postMessage({ action: 'pickFiles' }),
+          pickDirectory: () => window.webkit.messageHandlers.oerNative.postMessage({ action: 'pickDirectory' }),
+          openExternal: (url) => window.webkit.messageHandlers.oerNative.postMessage({ action: 'openExternal', url: String(url || '') })
+        };
+        """
+        config.userContentController.addUserScript(WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "oerNative")
+
         let wv = WKWebView(frame: rect, configuration: config)
         wv.autoresizingMask = [.width, .height]
         wv.navigationDelegate = self
@@ -93,30 +207,67 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         self.window = win
         self.webView = wv
 
-        // Açılış yükleme ekranı
         let splash = """
         <!doctype html><html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0B1117;color:#E2E8F0;font-family:-apple-system,sans-serif;">
         <div style="text-align:center;">
-          <div style="font-size:22px;font-weight:700;letter-spacing:-0.02em;">OER Temizlik Robotu</div>
+          <div style="font-size:22px;font-weight:700;letter-spacing:-0.02em;">\(kAppDisplayName)</div>
           <div style="margin-top:8px;font-size:13px;color:#94A3B8;">Güvenli yerel çekirdek başlatılıyor...</div>
         </div></body></html>
         """
         wv.loadHTMLString(splash, baseURL: nil)
     }
 
+    // MARK: JS köprüsü
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let body = message.body as? [String: Any], let action = body["action"] as? String else {
+            replyHandler(nil, "Geçersiz istek")
+            return
+        }
+        // Yalnızca kendi yerel arayüzümüzden gelen istekler kabul edilir
+        guard let host = message.frameInfo.request.url?.host, host == "127.0.0.1" else {
+            replyHandler(nil, "Yetkisiz kaynak")
+            return
+        }
+        switch action {
+        case "pickFiles":
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = true
+            panel.beginSheetModal(for: window ?? NSWindow()) { resp in
+                replyHandler(resp == .OK ? panel.urls.map { $0.path } : [], nil)
+            }
+        case "pickDirectory":
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.beginSheetModal(for: window ?? NSWindow()) { resp in
+                replyHandler(resp == .OK ? panel.urls.first?.path : nil, nil)
+            }
+        case "openExternal":
+            if let s = body["url"] as? String, let url = URL(string: s), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                NSWorkspace.shared.open(url)
+                replyHandler(true, nil)
+            } else {
+                replyHandler(false, nil)
+            }
+        default:
+            replyHandler(nil, "Bilinmeyen işlem")
+        }
+    }
+
+    // MARK: Çekirdek (Node.js)
+
     private func locateNodeBinary() -> String? {
         let candidates = [
             Bundle.main.resourceURL?.appendingPathComponent("bin/node").path,
             "/opt/homebrew/bin/node",
             "/usr/local/bin/node",
-            "/usr/bin/node"
+            "/usr/bin/node",
         ].compactMap { $0 }
-        for path in candidates {
-            if FileManager.default.isExecutableFile(atPath: path) {
-                return path
-            }
-        }
-        return nil
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     private func startBackendAndLoadUI() {
@@ -130,56 +281,85 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             return
         }
         guard let nodeBin = locateNodeBinary() else {
-            showError("Node.js çalışma ortamı bulunamadı. Lütfen Node.js kurun veya Electron sürümünü kullanın.")
+            showError("Gömülü Node.js çalışma ortamı bulunamadı. Lütfen uygulamayı yeniden indirin.")
             return
         }
 
         bgQueue.async { [weak self] in
+            guard let self else { return }
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: nodeBin)
             proc.arguments = [serverScript]
             proc.currentDirectoryURL = resourceDir
+            var env = ProcessInfo.processInfo.environment
+            env["OER_SHELL"] = "macos-native"
+            proc.environment = env
+
+            // F-11: stderr sürekli günlük dosyasına akar; 64 KB pipe dolup Node kilitlenmez
+            OERLog.rotateIfNeeded(OERLog.backendLog)
+            if !FileManager.default.fileExists(atPath: OERLog.backendLog.path) {
+                FileManager.default.createFile(atPath: OERLog.backendLog.path, contents: nil)
+            }
+            if let errHandle = try? FileHandle(forWritingTo: OERLog.backendLog) {
+                errHandle.seekToEndOfFile()
+                proc.standardError = errHandle
+            } else {
+                proc.standardError = FileHandle.nullDevice
+            }
 
             let outPipe = Pipe()
             proc.standardOutput = outPipe
-            proc.standardError = Pipe()
-
             var buffer = Data()
-            var loaded = false
-
             outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
                 let chunk = handle.availableData
-                guard !chunk.isEmpty else { return }
+                if chunk.isEmpty { handle.readabilityHandler = nil; return }
+                guard let self, !self.uiLoaded else { return } // açılıştan sonra çıktı okunup atılır
                 buffer.append(chunk)
-                if !loaded, let text = String(data: buffer, encoding: .utf8), let nl = text.firstIndex(of: "\n") {
-                    let line = String(text[..<nl]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let data = line.data(using: .utf8),
-                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let port = json["port"] as? Int,
-                       let token = json["token"] as? String {
-                        loaded = true
-                        outPipe.fileHandleForReading.readabilityHandler = nil
-                        DispatchQueue.main.async {
-                            guard let url = URL(string: "http://127.0.0.1:\(port)/?token=\(token)") else { return }
-                            self?.webView?.load(URLRequest(url: url))
-                        }
+                guard let text = String(data: buffer, encoding: .utf8), let nl = text.firstIndex(of: "\n") else { return }
+                let line = String(text[..<nl]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let data = line.data(using: .utf8),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let port = json["port"] as? Int,
+                      let token = json["token"] as? String else { return }
+                self.uiLoaded = true
+                self.backendPort = port
+                self.backendToken = token
+                DispatchQueue.main.async {
+                    guard let url = URL(string: "http://127.0.0.1:\(port)/?token=\(token)") else { return }
+                    self.webView?.load(URLRequest(url: url))
+                }
+            }
+
+            // F-11: Çekirdek erken kapanırsa sonsuz yükleme ekranı yerine anlaşılır hata
+            proc.terminationHandler = { [weak self] p in
+                guard let self else { return }
+                OERLog.write("Çekirdek kapandı (kod \(p.terminationStatus))")
+                DispatchQueue.main.async {
+                    if !self.uiLoaded {
+                        self.showError("Çekirdek başlatılamadı (kod \(p.terminationStatus)). Ayrıntılar: ~/Library/Logs/OERTemizlikRobotu/backend.log")
+                    } else if !self.updater.isApplying {
+                        self.showError("Yerel çekirdek beklenmedik şekilde kapandı. Lütfen uygulamayı yeniden başlatın.")
                     }
                 }
             }
 
             do {
                 try proc.run()
-                self?.serverProcess = proc
+                self.serverProcess = proc
             } catch {
-                DispatchQueue.main.async {
-                    self?.showError("Çekirdek başlatılamadı: \(error.localizedDescription)")
-                }
+                DispatchQueue.main.async { self.showError("Çekirdek başlatılamadı: \(error.localizedDescription)") }
+                return
+            }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                guard let self, !self.uiLoaded else { return }
+                self.showError("Çekirdek 15 saniye içinde yanıt vermedi. Ayrıntılar: ~/Library/Logs/OERTemizlikRobotu/backend.log")
             }
         }
     }
 
     private func showError(_ msg: String) {
-        let escaped = msg.replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        let escaped = msg.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
         let html = """
         <!doctype html><html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0B1117;color:#F87171;font-family:-apple-system,sans-serif;padding:24px;text-align:center;">
         <div><h2 style="margin:0 0 8px 0;">Başlatma Hatası</h2><p style="color:#CBD5E1;font-size:14px;">\(escaped)</p></div>
@@ -188,22 +368,64 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         webView?.loadHTMLString(html, baseURL: nil)
     }
 
+    /// Çekirdeğe meşguliyet sorar (tarama/temizlik sürerken güncelleme uygulanmaz).
+    func queryBackendBusy(_ completion: @escaping (_ busy: Bool) -> Void) {
+        guard let port = backendPort, let token = backendToken,
+              let url = URL(string: "http://127.0.0.1:\(port)/api/busy") else { completion(false); return }
+        var req = URLRequest(url: url, timeoutInterval: 5)
+        req.setValue(token, forHTTPHeaderField: "X-Auth-Token")
+        URLSession.shared.dataTask(with: req) { data, _, err in
+            guard err == nil, let data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { completion(true); return }
+            let busy = (json["busy"] as? Bool) ?? true
+            let idleMs = (json["idleMs"] as? Double) ?? 0
+            completion(busy || idleMs < 30_000)
+        }.resume()
+    }
+
+    // MARK: Gezinme güvenliği (F-09)
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if let url = navigationAction.request.url,
-           let host = url.host,
-           host != "127.0.0.1", host != "localhost" {
-            NSWorkspace.shared.open(url)
-            decisionHandler(.cancel)
+        guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" || (scheme == "http" && url.host == "127.0.0.1") {
+            decisionHandler(.allow)
             return
         }
-        decisionHandler(.allow)
+        if scheme == "http" || scheme == "https" {
+            NSWorkspace.shared.open(url) // yalnızca web bağlantıları dışarıda açılır
+        }
+        decisionHandler(.cancel) // file:, x-apple.systempreferences:, javascript: vb. engellenir
     }
 
-    @objc private func handleManualUpdateCheck() {
-        checkAndAutoUpdate(interactive: true)
-    }
+    @objc private func handleManualUpdateCheck() { updater.checkNow(interactive: true) }
 
-    private func isNewerVersion(_ remote: String, than current: String) -> Bool {
+    @objc private func openLogsFolder() { NSWorkspace.shared.open(OERLog.dir) }
+}
+
+// MARK: - Güncelleyici
+
+protocol OERUpdaterHost: AnyObject {
+    func queryBackendBusy(_ completion: @escaping (_ busy: Bool) -> Void)
+}
+
+extension OERAppDelegate: OERUpdaterHost {}
+
+final class OERUpdater {
+    static var currentVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0" }
+
+    weak var delegate: OERUpdaterHost?
+    private let repo: String
+    private var timer: Timer?
+    private var idleTimer: Timer?
+    private var busyChecking = false
+    private(set) var isApplying = false
+    private var working = false
+    private var staged: (app: URL, stageDir: URL, version: String)?
+
+    init(repo: String) { self.repo = repo }
+
+    static func isNewer(_ remote: String, than current: String) -> Bool {
         let a = remote.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").map { Int($0) ?? 0 }
         let b = current.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").map { Int($0) ?? 0 }
         for i in 0..<max(a.count, b.count) {
@@ -214,115 +436,268 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         return false
     }
 
-    private func checkAndAutoUpdate(interactive: Bool) {
-        guard !isUpdating, let latestURL = URL(string: "https://github.com/\(githubRepo)/releases/latest") else { return }
-        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.0.0"
-        var req = URLRequest(url: latestURL, timeoutInterval: 15)
+    func start() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.checkNow(interactive: false) }
+        timer = Timer.scheduledTimer(withTimeInterval: 3 * 3600, repeats: true) { [weak self] _ in self?.checkNow(interactive: false) }
+        // Hazır güncelleme varken: uygulama arka plandayken ve çekirdek boştayken sessizce kur
+        idleTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.tryApplyWhenIdle() }
+    }
+
+    func checkNow(interactive: Bool) {
+        if staged != nil {
+            if interactive {
+                alert("Güncelleme Hazır", "Yeni sürüm indirildi ve doğrulandı. Uygulamayı kapattığınızda otomatik kurulacak.")
+            }
+            return
+        }
+        guard !working else { return }
+        working = true
+        resolveLatestTag { [weak self] tag in
+            guard let self else { return }
+            guard let tag else {
+                self.working = false
+                if interactive { self.alert("Bağlantı Yok", "Güncelleme sunucusuna ulaşılamadı. Daha sonra yeniden denenecek.") }
+                return
+            }
+            let remote = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+            guard OERUpdater.isNewer(remote, than: OERUpdater.currentVersion) else {
+                self.working = false
+                if interactive { self.alert("Uygulamanız Güncel", "\(kAppDisplayName) v\(OERUpdater.currentVersion) en güncel sürümdür.") }
+                return
+            }
+            self.downloadAndStage(tag: tag, version: remote, interactive: interactive)
+        }
+    }
+
+    private func resolveLatestTag(_ completion: @escaping (String?) -> Void) {
+        guard let url = URL(string: "https://github.com/\(repo)/releases/latest") else { completion(nil); return }
+        var req = URLRequest(url: url, timeoutInterval: 20)
         req.httpMethod = "HEAD"
-        req.setValue("OER-Temizlik-Robotu/\(current)", forHTTPHeaderField: "User-Agent")
         req.cachePolicy = .reloadIgnoringLocalCacheData
-
-        URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
-            guard let self,
-                  let finalURL = resp?.url,
-                  finalURL.path.contains("/releases/tag/"),
-                  let rawTag = finalURL.path.components(separatedBy: "/releases/tag/").last?.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")),
-                  !rawTag.isEmpty else {
+        req.setValue("Clean-My-OER/\(OERUpdater.currentVersion)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            guard let finalURL = resp?.url, finalURL.path.contains("/releases/tag/"),
+                  let raw = finalURL.path.components(separatedBy: "/releases/tag/").last?
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/ ")), !raw.isEmpty else {
+                completion(nil)
                 return
             }
-            let remote = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
-            guard self.isNewerVersion(remote, than: current) else {
-                if interactive {
+            completion(raw.removingPercentEncoding ?? raw)
+        }.resume()
+    }
+
+    private func downloadAndStage(tag: String, version: String, interactive: Bool) {
+        let base = "https://github.com/\(repo)/releases/download/\(tag)/"
+        guard let sumsURL = URL(string: base + "SHA256SUMS.txt") else { working = false; return }
+        URLSession.shared.dataTask(with: URLRequest(url: sumsURL, timeoutInterval: 30)) { [weak self] data, resp, _ in
+            guard let self else { return }
+            // Fail-closed: SHA256SUMS.txt yoksa veya macOS paketi listede yoksa güncelleme YAPILMAZ
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let data, let text = String(data: data, encoding: .utf8),
+                  let entry = OERUpdater.pickMacZip(fromSums: text) else {
+                OERLog.write("Güncelleme atlandı: SHA256SUMS.txt alınamadı veya macOS paketi yok (\(tag))")
+                self.finish(interactive, "Güncelleme doğrulanamadı; güvenlik nedeniyle kurulmadı.")
+                return
+            }
+            let ghName = entry.name.replacingOccurrences(of: " ", with: ".")
+            guard let encoded = ghName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+                  let zipURL = URL(string: base + encoded) else { self.finish(interactive, nil); return }
+            URLSession.shared.downloadTask(with: zipURL) { tmp, resp, err in
+                guard err == nil, let tmp, let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+                    OERLog.write("Güncelleme indirilemedi: \(err?.localizedDescription ?? "HTTP hata")")
+                    self.finish(interactive, "Güncelleme indirilemedi; daha sonra yeniden denenecek.")
+                    return
+                }
+                do {
+                    let staged = try self.verifyAndExtract(zip: tmp, expectedSHA256: entry.sha, version: version)
                     DispatchQueue.main.async {
-                        let alert = NSAlert()
-                        alert.messageText = "Uygulamanız Güncel"
-                        alert.informativeText = "OER Temizlik Robotu v\(current) en güncel sürümdür."
-                        alert.addButton(withTitle: "Tamam")
-                        alert.runModal()
-                    }
-                }
-                return
-            }
-
-            guard let shaURL = URL(string: "https://github.com/\(self.githubRepo)/releases/download/\(rawTag)/SHA256SUMS.txt") else { return }
-            URLSession.shared.dataTask(with: shaURL) { [weak self] shaData, _, _ in
-                guard let self else { return }
-                var zipName = "OER-Temizlik-Robotu-\(remote)-macOS-Universal.zip"
-                var expectedSha: String? = nil
-                if let shaData, let text = String(data: shaData, encoding: .utf8) {
-                    for line in text.split(whereSeparator: \.isNewline) {
-                        let parts = line.split(separator: " ", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                        if parts.count == 2 {
-                            let fname = parts[1].replacingOccurrences(of: "*", with: "")
-                            if fname.lowercased().hasSuffix(".zip") {
-                                expectedSha = parts[0]
-                                zipName = fname
-                                break
-                            }
+                        self.staged = staged
+                        self.working = false
+                        OERLog.write("Güncelleme hazır: v\(version)")
+                        if interactive {
+                            self.alert("Güncelleme Hazır", "v\(version) indirildi ve doğrulandı. Uygulamayı kapattığınızda otomatik kurulacak.")
                         }
+                        self.tryApplyWhenIdle()
                     }
+                } catch {
+                    OERLog.write("Güncelleme reddedildi: \(error.localizedDescription)")
+                    self.finish(interactive, "Güncelleme doğrulamadan geçemedi ve kurulmadı.")
                 }
-                let ghZip = zipName.replacingOccurrences(of: " ", with: ".")
-                guard let encoded = ghZip.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-                      let zipURL = URL(string: "https://github.com/\(self.githubRepo)/releases/download/\(rawTag)/\(encoded)") else { return }
-                self.performInPlaceUpdate(zipURL: zipURL, expectedSHA256: expectedSha)
             }.resume()
         }.resume()
     }
 
-    private func performInPlaceUpdate(zipURL: URL, expectedSHA256: String?) {
-        guard !isUpdating else { return }
-        isUpdating = true
-        URLSession.shared.downloadTask(with: zipURL) { [weak self] tmpZip, resp, err in
-            guard let self else { return }
-            if err != nil { self.isUpdating = false; return }
-            if let http = resp as? HTTPURLResponse, http.statusCode >= 400 { self.isUpdating = false; return }
-            guard let tmpZip, let data = try? Data(contentsOf: tmpZip) else { self.isUpdating = false; return }
-            if let expected = expectedSHA256 {
-                let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-                if actual.lowercased() != expected.lowercased() { self.isUpdating = false; return }
+    private func finish(_ interactive: Bool, _ message: String?) {
+        DispatchQueue.main.async {
+            self.working = false
+            if interactive, let message { self.alert("Güncelleme", message) }
+        }
+    }
+
+    /// SHA256SUMS.txt içinden TEK macOS .zip satırını seçer (64 hex zorunlu).
+    static func pickMacZip(fromSums text: String) -> (sha: String, name: String)? {
+        var found: [(String, String)] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard let space = trimmed.firstIndex(of: " ") else { continue }
+            let sha = String(trimmed[..<space]).lowercased()
+            var name = String(trimmed[space...]).trimmingCharacters(in: .whitespaces)
+            if name.hasPrefix("*") { name.removeFirst() }
+            guard sha.count == 64, sha.allSatisfy({ $0.isHexDigit }) else { continue }
+            if name.lowercased().hasSuffix(".zip") && name.lowercased().contains("macos") { found.append((sha, name)) }
+        }
+        return found.count == 1 ? (found[0].0, found[0].1) : nil
+    }
+
+    private struct UpdateError: LocalizedError {
+        let errorDescription: String?
+        init(_ m: String) { errorDescription = m }
+    }
+
+    private func run(_ path: String, _ args: [String]) -> (status: Int32, out: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return (-1, "") }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+    }
+
+    private func sha256(of url: URL) throws -> String {
+        let h = try FileHandle(forReadingFrom: url)
+        defer { try? h.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = h.readData(ofLength: 4 * 1024 * 1024)
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func verifyAndExtract(zip tmp: URL, expectedSHA256: String, version: String) throws -> (app: URL, stageDir: URL, version: String) {
+        let fm = FileManager.default
+        let bundleURL = Bundle.main.bundleURL
+        // Hedefle aynı diskte geçici klasör: taşıma atomik yeniden adlandırmadır (farklı disk / EXDEV yok)
+        let stageDir = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: bundleURL, create: true)
+            .appendingPathComponent("clean-my-oer-update-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        let zipURL = stageDir.appendingPathComponent("update.zip")
+        try fm.moveItem(at: tmp, to: zipURL)
+
+        func fail(_ m: String) -> Error { try? fm.removeItem(at: stageDir); return UpdateError(m) }
+
+        guard try sha256(of: zipURL) == expectedSHA256.lowercased() else { throw fail("SHA-256 eşleşmedi") }
+
+        // Zip-Slip: tüm girdiler tek bir .app klasörü altında ve göreli olmalı
+        let list = run("/usr/bin/zipinfo", ["-1", zipURL.path])
+        guard list.status == 0 else { throw fail("Arşiv listelenemedi") }
+        let entries = list.out.split(whereSeparator: \.isNewline).map(String.init)
+        guard let first = entries.first, let top = first.split(separator: "/").first, top.hasSuffix(".app") else {
+            throw fail("Arşivde .app bulunamadı")
+        }
+        for e in entries {
+            if e.hasPrefix("/") || e.split(separator: "/").contains("..") || !(e.hasPrefix("\(top)/") || e == String(top)) {
+                if e.hasPrefix("__MACOSX/") { continue }
+                throw fail("Güvensiz arşiv girdisi: \(e)")
             }
-            let stageDir = FileManager.default.temporaryDirectory.appendingPathComponent("oer-clean-upd-\(UUID().uuidString)")
-            do {
-                try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
-                let ditto = Process()
-                ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-                ditto.arguments = ["-x", "-k", tmpZip.path, stageDir.path]
-                try ditto.run()
-                ditto.waitUntilExit()
-                guard ditto.terminationStatus == 0,
-                      let items = try? FileManager.default.contentsOfDirectory(at: stageDir, includingPropertiesForKeys: nil),
-                      let newApp = items.first(where: { $0.pathExtension == "app" }) else {
-                    self.isUpdating = false
-                    return
-                }
-                let targetApp = Bundle.main.bundleURL.path
-                let pid = ProcessInfo.processInfo.processIdentifier
-                let scriptPath = stageDir.appendingPathComponent("apply_update.sh").path
-                let script = """
-                #!/bin/sh
-                while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-                rm -rf "$1"
-                mv "$2" "$1"
-                xattr -dr com.apple.quarantine "$1" 2>/dev/null || true
-                open "$1"
-                rm -rf "$3"
-                """
-                try script.write(toFile: scriptPath, atomically: true, encoding: .utf8)
-                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptPath)
-                let runner = Process()
-                runner.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
-                runner.arguments = ["/bin/sh", scriptPath, targetApp, newApp.path, stageDir.path]
-                runner.standardOutput = FileHandle.nullDevice
-                runner.standardError = FileHandle.nullDevice
-                try runner.run()
-                DispatchQueue.main.async {
-                    NSApp.terminate(nil)
-                }
-            } catch {
-                self.isUpdating = false
+        }
+
+        let extractDir = stageDir.appendingPathComponent("x", isDirectory: true)
+        try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        guard run("/usr/bin/ditto", ["-x", "-k", zipURL.path, extractDir.path]).status == 0 else { throw fail("Arşiv açılamadı") }
+        let newApp = extractDir.appendingPathComponent(String(top))
+
+        // Kimlik ve sürüm denetimi: başka bir uygulama veya eski sürüm kurulamaz
+        guard let nb = Bundle(url: newApp), nb.bundleIdentifier == Bundle.main.bundleIdentifier else { throw fail("Paket kimliği uyuşmuyor") }
+        let nv = nb.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        guard nv == version, OERUpdater.isNewer(nv, than: OERUpdater.currentVersion) else { throw fail("Paket sürümü uyuşmuyor (\(nv))") }
+        guard run("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path]).status == 0 else { throw fail("Kod imzası doğrulanamadı") }
+        guard fm.isExecutableFile(atPath: newApp.appendingPathComponent("Contents/Resources/bin/node").path) else { throw fail("Pakette Node.js çalışma ortamı yok") }
+        try? fm.removeItem(at: zipURL)
+        return (newApp, stageDir, version)
+    }
+
+    /// Uygulama arka plandayken ve çekirdek ≥30 sn boştayken hazır güncellemeyi uygular ve sessizce yeniden açar.
+    private func tryApplyWhenIdle() {
+        guard staged != nil, !isApplying, !busyChecking else { return }
+        guard !NSApp.isActive else { return } // kullanıcı şu an uygulamayı kullanıyorsa dokunma
+        busyChecking = true
+        delegate?.queryBackendBusy { [weak self] busy in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busyChecking = false
+                guard !busy, !NSApp.isActive else { return }
+                self.apply(relaunch: true)
             }
-        }.resume()
+        }
+    }
+
+    func applyStagedUpdateOnQuit() {
+        guard staged != nil, !isApplying else { return }
+        apply(relaunch: false, terminate: false)
+    }
+
+    private func apply(relaunch: Bool, terminate: Bool = true) {
+        guard let staged else { return }
+        let target = Bundle.main.bundleURL
+        guard FileManager.default.isWritableFile(atPath: target.deletingLastPathComponent().path) else {
+            OERLog.write("Güncelleme kurulamadı: \(target.deletingLastPathComponent().path) yazılabilir değil")
+            return
+        }
+        isApplying = true
+        let finalTarget = kLegacyBundleFileNames.contains(target.lastPathComponent)
+            ? target.deletingLastPathComponent().appendingPathComponent(kAppBundleFileName)
+            : target
+        let script = """
+        #!/bin/sh
+        # Clean My OER güncelleyici: eski sürüm yedeklenir, yenisi yerleşmezse geri alınır (F-15)
+        PID="$1"; CUR="$2"; NEW="$3"; STAGE="$4"; DEST="$5"; RELAUNCH="$6"
+        i=0; while kill -0 "$PID" 2>/dev/null && [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done
+        BAK="$STAGE/previous.app"
+        if ! mv "$CUR" "$BAK"; then exit 1; fi
+        if [ -e "$DEST" ] && [ "$DEST" != "$CUR" ]; then mv "$DEST" "$STAGE/stale-dest.app" 2>/dev/null || true; fi
+        if mv "$NEW" "$DEST"; then
+          xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+          if [ "$RELAUNCH" = "1" ]; then open -g "$DEST"; fi
+          rm -rf "$STAGE"
+        else
+          mv "$BAK" "$CUR"
+          if [ "$RELAUNCH" = "1" ]; then open -g "$CUR"; fi
+        fi
+        """
+        let scriptURL = staged.stageDir.appendingPathComponent("apply_update.sh")
+        do {
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+            let runner = Process()
+            runner.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
+            runner.arguments = ["/bin/sh", scriptURL.path, String(ProcessInfo.processInfo.processIdentifier),
+                                target.path, staged.app.path, staged.stageDir.path, finalTarget.path, relaunch ? "1" : "0"]
+            runner.standardOutput = FileHandle.nullDevice
+            runner.standardError = FileHandle.nullDevice
+            try runner.run()
+            OERLog.write("Güncelleme uygulanıyor: v\(staged.version) (yeniden açma: \(relaunch))")
+            self.staged = nil
+            if terminate { NSApp.terminate(nil) }
+        } catch {
+            isApplying = false
+            OERLog.write("Güncelleme betiği başlatılamadı: \(error.localizedDescription)")
+        }
+    }
+
+    private func alert(_ title: String, _ text: String) {
+        DispatchQueue.main.async {
+            let a = NSAlert()
+            a.messageText = title
+            a.informativeText = text
+            a.addButton(withTitle: "Tamam")
+            a.runModal()
+        }
     }
 }
 

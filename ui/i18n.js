@@ -1,11 +1,11 @@
 /**
- * OER Temizlik Robotu v3 — Türkçe & İngilizce Yerelleştirme Sözlüğü
+ * Clean My OER — Türkçe & İngilizce Yerelleştirme Sözlüğü
  * Dil seçimi yalnızca Ayarlar ekranından değiştirilir.
  */
 
 export const I18N = {
   tr: {
-    appName: 'OER Temizlik Robotu',
+    appName: 'Clean My OER',
     subtitle: 'Akıllı Sistem Bakım Merkezi',
     nav: {
       groupOverview: 'Genel Bakış',
@@ -54,7 +54,7 @@ export const I18N = {
     shredWarning: 'SSD / NVMe Uyarı Notu: Modern katı hal disklerinde (SSD/NVMe) wear-leveling nedeniyle tek dosya üzerine sıfır yazmak tüm fiziksel hücreleri garanti etmez. Hassas veriler için tam disk şifreleme (FileVault / BitLocker) kullanmanız önerilir.',
   },
   en: {
-    appName: 'OER Temizlik Robotu',
+    appName: 'Clean My OER',
     subtitle: 'Smart System Care Studio',
     nav: {
       groupOverview: 'Overview',

@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Güvenlik Çekirdeği (Security Core)
+ * Clean My OER — Güvenlik Çekirdeği (Security Core)
  *
  * Geçmiş tüm güvenlik denetimlerinden (v2.3 -> v2.4 -> v3.0) çıkarılan derslerle:
  * - 256-bit CSPRNG oturum anahtarı & sabit zamanlı (constant-time) karşılaştırma
@@ -149,7 +149,7 @@ export function getProtectedRoots() {
  * Korunan kökler, kritik sistem klasörleri, kullanıcının Whitelist klasörleri ve
  * kurgu proje dosyaları asla silinmez.
  */
-export function isPathProtectedForDeletion(targetPath, userWhitelist = []) {
+export function isPathProtectedForDeletion(targetPath, userWhitelist = [], _followingSymlink = false) {
   if (!targetPath || typeof targetPath !== 'string' || targetPath.includes('\0')) {
     return { protected: true, reason: 'Geçersiz veya boş dosya yolu' };
   }
@@ -172,11 +172,7 @@ export function isPathProtectedForDeletion(targetPath, userWhitelist = []) {
   }
 
   // 3. Kritik OS alt ağaçları (alt klasör dahil silinemez)
-  const hardLockedTrees = process.platform === 'darwin'
-    ? ['/System', '/usr', '/bin', '/sbin', path.resolve(os.homedir(), 'Library/Keychains'), path.resolve(os.homedir(), '.ssh'), path.resolve(os.homedir(), '.gnupg')]
-    : process.platform === 'win32'
-      ? [path.resolve(`${process.env.SystemDrive || 'C:'}\\Windows\\System32`), path.resolve(os.homedir(), '.ssh')]
-      : ['/usr', '/bin', '/sbin', '/etc', path.resolve(os.homedir(), '.ssh')];
+  const hardLockedTrees = getHardLockedTrees();
 
   for (const tree of hardLockedTrees) {
     const normTree = process.platform === 'win32' ? tree.toLowerCase() : tree;
@@ -203,24 +199,126 @@ export function isPathProtectedForDeletion(targetPath, userWhitelist = []) {
     }
   }
 
-  // 6. Symlink hedef kaçışı kontrolü
-  try {
-    const lst = fs.lstatSync(resolved);
-    if (lst.isSymbolicLink()) {
-      const real = fs.realpathSync(resolved);
-      const normReal = process.platform === 'win32' ? real.toLowerCase() : real;
-      for (const tree of hardLockedTrees) {
-        const normTree = process.platform === 'win32' ? tree.toLowerCase() : tree;
-        if (normReal === normTree || normReal.startsWith(normTree + path.sep)) {
-          return { protected: true, reason: 'Sistem dizinine yönlenen sembolik bağ (symlink) engellendi' };
+  // 6. Symlink hedef kaçışı kontrolü: hedef yol için tam koruma denetimi çalıştırılır
+  if (!_followingSymlink) {
+    try {
+      const lst = fs.lstatSync(resolved);
+      if (lst.isSymbolicLink()) {
+        const real = fs.realpathSync(resolved);
+        if (real !== resolved) {
+          const inner = isPathProtectedForDeletion(real, userWhitelist, true);
+          if (inner.protected) {
+            return { protected: true, reason: `Korunan konuma yönlenen sembolik bağ (symlink) engellendi: ${inner.reason}` };
+          }
         }
       }
+    } catch {
+      // Kırık symlink veya dosya yok: hedefi olmayan bağ güvenle kaldırılabilir
     }
-  } catch {
-    // Dosya yoksa zaten silinemez, üst katman işler
   }
 
   return { protected: false };
+}
+
+/** Alt ağacı silinemeyecek kritik OS klasörleri (alt klasörler dahil). */
+export function getHardLockedTrees() {
+  const home = os.homedir();
+  if (process.platform === 'darwin') {
+    return [
+      '/System', '/usr', '/bin', '/sbin', '/private/var/db',
+      path.resolve(home, 'Library/Keychains'),
+      path.resolve(home, 'Library/Mail'),
+      path.resolve(home, 'Library/Messages'),
+      path.resolve(home, '.ssh'),
+      path.resolve(home, '.gnupg'),
+    ];
+  }
+  if (process.platform === 'win32') {
+    const sysDrive = process.env.SystemDrive || 'C:';
+    return [
+      path.resolve(`${sysDrive}\\Windows`),
+      path.resolve(`${sysDrive}\\ProgramData\\Microsoft`),
+      path.resolve(home, '.ssh'),
+      path.resolve(home, '.gnupg'),
+    ];
+  }
+  return ['/usr', '/bin', '/sbin', '/etc', path.resolve(home, '.ssh'), path.resolve(home, '.gnupg')];
+}
+
+function normForCompare(p) {
+  const r = path.resolve(p);
+  return process.platform === 'win32' ? r.toLowerCase() : r;
+}
+
+/** child, parent'ın kendisi veya altında mı? */
+export function isSameOrInside(child, parent) {
+  const c = normForCompare(child);
+  const p = normForCompare(parent);
+  const prefix = p.endsWith(path.sep) ? p : p + path.sep;
+  return c === p || c.startsWith(prefix);
+}
+
+/**
+ * Bir klasörün İÇİNDE korunan bir öğe olup olmadığını denetler (F-01).
+ * - Beyaz liste / korunan kök / kilitli sistem ağacı bu klasörün altında mı?
+ * - Alt ağaçta .prproj/.aep/.drp/.fcpxml/.kdbx gibi korunan dosya var mı?
+ * - isCloudPlaceholder verilirse buluttaki (indirilmemiş) dosyalar da korunur.
+ * maxEntries aşılırsa { incomplete: true } döner; çağıran taraf kalıcı silmede bunu koruma sayar.
+ */
+export async function findProtectedInside(dirPath, userWhitelist = [], options = {}) {
+  const { maxEntries = 50000, isCloudPlaceholder = null } = options;
+  const root = path.resolve(dirPath);
+
+  const anchors = [
+    ...(userWhitelist || []).filter((w) => typeof w === 'string' && w),
+    ...getProtectedRoots(),
+    ...getHardLockedTrees(),
+  ];
+  for (const a of anchors) {
+    if (normForCompare(a) !== normForCompare(root) && isSameOrInside(a, root)) {
+      return { protected: true, reason: `İçinde korunan klasör var: ${path.resolve(a)}` };
+    }
+  }
+
+  let seen = 0;
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      seen += 1;
+      if (seen > maxEntries) return { protected: false, incomplete: true };
+      const full = path.join(dir, e.name);
+      if (e.isSymbolicLink()) continue; // bağın kendisi silinir, hedefi asla takip edilmez
+      if (e.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      const ext = path.extname(e.name).toLowerCase();
+      if (PROTECTED_EXTENSIONS.has(ext)) {
+        return { protected: true, reason: `İçinde korunan proje/kasa dosyası var: ${full}` };
+      }
+      if (isCloudPlaceholder) {
+        try {
+          if (await isCloudPlaceholder(full)) {
+            return { protected: true, reason: `İçinde buluttaki (indirilmemiş) dosya var: ${full}` };
+          }
+        } catch {
+          // denetlenemedi: devam
+        }
+      }
+    }
+  }
+  return { protected: false, incomplete: false };
+}
+
+export function isProtectedExtension(filePath) {
+  return PROTECTED_EXTENSIONS.has(path.extname(String(filePath || '')).toLowerCase());
 }
 
 /** ZIP arşiv girdisinin Zip-Slip (hedef dizin dışına taşma) yapıp yapmadığını denetler. */

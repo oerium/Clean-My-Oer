@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Arayüz Denetleyicisi
+ * Clean My OER — Arayüz Denetleyicisi
  * - Hem Electron IPC (Windows/macOS) hem 127.0.0.1 HTTP köprüsüyle (Native Swift) uyumludur.
  * - Açılışta URL'deki ?token= parametresini history.replaceState ile temizler.
  * - 6 tasarım teması + Canlı Renk Stüdyosu + Sunburst Alan Merceği + Collector Sepeti.
@@ -7,9 +7,10 @@
 
 import { THEME_PRESETS, applyThemeToDocument } from './themes.js';
 import { I18N } from './i18n.js';
+import { TR_EN, TR_EN_PATTERNS } from './i18n-en.js';
 
 const state = {
-  meta: { name: 'OER Temizlik Robotu', version: '...', build: 0, platform: 'macos' },
+  meta: { name: 'Clean My OER', version: '...', build: 0, platform: 'macos' },
   settings: null,
   currentView: 'smart',
   collector: [],
@@ -96,6 +97,18 @@ async function api(route, payload = {}, query = {}) {
   return data;
 }
 
+/** F-17: Electron (OERBridge) ve macOS native (OERNative) için ortak dosya/klasör seçici ve dış bağlantı köprüsü. */
+function nativeBridge() {
+  return window.OERBridge?.pickFiles ? window.OERBridge : (window.OERNative?.pickFiles ? window.OERNative : null);
+}
+
+async function openExternalUrl(url) {
+  const b = window.OERBridge?.openExternal ? window.OERBridge : window.OERNative;
+  if (b?.openExternal) return b.openExternal(url);
+  window.open(url, '_blank', 'noopener');
+  return true;
+}
+
 /** Tam Yol + Boyut Önizlemeli Erişilebilir Onay Modalı (Escape iptal, varsayılan odak İptal). */
 function openConfirmModal({ title, description, items = [], confirmLabel, onConfirm }) {
   const modal = document.getElementById('confirm-modal');
@@ -154,6 +167,92 @@ function renderLoadError(root, errorMsg, retryFn) {
   root.querySelector('#btn-retry-load')?.addEventListener('click', retryFn);
 }
 
+/* ===== F-16: İngilizce modda ekrana çizilen tüm sabit Türkçe metinler çevrilir ===== */
+const TR_EN_KEYS = Object.keys(TR_EN).filter((k) => k.length >= 6 && !k.includes('&amp;')).sort((a, b) => b.length - a.length);
+const NO_TRANSLATE_SELECTOR = '.item-path, .modal-path-item, input, textarea, code, pre, [data-no-i18n]';
+const EXACT_ONLY_SELECTOR = '.item-name';
+
+function translateTrToEn(text, exactOnly = false) {
+  const trimmed = text.trim();
+  if (!trimmed || !/[A-Za-zÇĞİÖŞÜçğıöşü]/.test(trimmed)) return text;
+  const lead = text.slice(0, text.indexOf(trimmed));
+  const tail = text.slice(text.indexOf(trimmed) + trimmed.length);
+  if (Object.prototype.hasOwnProperty.call(TR_EN, trimmed)) return lead + TR_EN[trimmed] + tail;
+  for (const [re, rep] of TR_EN_PATTERNS) {
+    if (re.test(trimmed)) return lead + trimmed.replace(re, rep) + tail;
+  }
+  if (exactOnly || !/[çğıöşüÇĞİÖŞÜ]|\b(ve|ile|için|öğe|dosya)\b/.test(trimmed)) return text;
+  // Yalnızca tam kelime sınırında değiştir ("Çöp Kutusuna" gibi ekli kelimeler bozulmasın)
+  let out = trimmed;
+  const isLetter = (ch) => Boolean(ch) && /[A-Za-zÇĞİÖŞÜçğıöşü0-9]/.test(ch);
+  for (const k of TR_EN_KEYS) {
+    let idx = out.indexOf(k);
+    while (idx !== -1) {
+      const before = out[idx - 1];
+      const after = out[idx + k.length];
+      const kStartsWord = isLetter(k[0]);
+      const kEndsWord = isLetter(k[k.length - 1]);
+      if ((!kStartsWord || !isLetter(before)) && (!kEndsWord || !isLetter(after))) {
+        out = out.slice(0, idx) + TR_EN[k] + out.slice(idx + k.length);
+        idx = out.indexOf(k, idx + TR_EN[k].length);
+      } else {
+        idx = out.indexOf(k, idx + k.length);
+      }
+    }
+  }
+  return lead + out + tail;
+}
+
+function translateNodeTree(rootNode) {
+  if (state.settings?.language !== 'en' || !rootNode) return;
+  const walkerRoot = rootNode.nodeType === Node.TEXT_NODE ? rootNode.parentNode : rootNode;
+  if (!walkerRoot || (walkerRoot.closest && walkerRoot.closest(NO_TRANSLATE_SELECTOR))) return;
+  const tw = document.createTreeWalker(walkerRoot, NodeFilter.SHOW_TEXT);
+  let n;
+  while ((n = tw.nextNode())) {
+    const el = n.parentElement;
+    if (!el || el.closest(NO_TRANSLATE_SELECTOR) || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
+    const next = translateTrToEn(n.nodeValue, Boolean(el.closest(EXACT_ONLY_SELECTOR)));
+    if (next !== n.nodeValue) {
+      if (!ORIGINAL_TEXT.has(n)) ORIGINAL_TEXT.set(n, n.nodeValue);
+      n.nodeValue = next;
+    }
+  }
+  if (walkerRoot.querySelectorAll) {
+    for (const el of walkerRoot.querySelectorAll('[placeholder], [title]')) {
+      for (const attr of ['placeholder', 'title']) {
+        const v = el.getAttribute(attr);
+        if (v) { const tv = translateTrToEn(v, true); if (tv !== v) el.setAttribute(attr, tv); }
+      }
+    }
+  }
+}
+
+const ORIGINAL_TEXT = new WeakMap();
+let i18nObserver = null;
+function ensureI18nObserver() {
+  if (state.settings?.language !== 'en') {
+    if (i18nObserver) {
+      i18nObserver.disconnect();
+      i18nObserver = null;
+      // Türkçeye dönüşte çevrilmiş sabit metinler geri yüklenir
+      const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = tw.nextNode())) { if (ORIGINAL_TEXT.has(n)) n.nodeValue = ORIGINAL_TEXT.get(n); }
+    }
+    return;
+  }
+  translateNodeTree(document.body);
+  if (i18nObserver) return;
+  i18nObserver = new MutationObserver((muts) => {
+    for (const m of muts) {
+      if (m.type === 'characterData') translateNodeTree(m.target);
+      for (const added of m.addedNodes || []) translateNodeTree(added);
+    }
+  });
+  i18nObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+}
+
 function applyI18nLabels() {
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     el.textContent = t(el.dataset.i18n);
@@ -167,6 +266,8 @@ function applyI18nLabels() {
   if (modeBadge) {
     modeBadge.textContent = state.settings?.deleteMode === 'permanent' ? t('badges.permMode') : t('badges.trashMode');
   }
+  document.documentElement.lang = state.settings?.language === 'en' ? 'en' : 'tr';
+  ensureI18nObserver();
 }
 
 /* ======================== MODÜL GÖRÜNÜMLERİ ======================== */
@@ -316,6 +417,21 @@ async function loadCategoryView(category, title, desc) {
                 </div>
                 <div class="item-size">${formatBytes(it.bytes)}</div>
               </label>
+              ${!it.protected && (it.children || []).length > 0 ? `
+                <details class="cat-children" style="margin:-4px 0 8px 34px;">
+                  <summary style="cursor:pointer;font-size:12px;color:var(--muted);">Alt öğeleri tek tek seç (${it.children.length})</summary>
+                  ${it.children.map((ch) => `
+                    <label class="item-row" style="padding:6px 10px;">
+                      <div class="item-left">
+                        <input type="checkbox" class="cat-child" data-parent="${escapeHtml(it.path)}" data-path="${escapeHtml(ch.path)}" data-bytes="${ch.bytes}" />
+                        <div style="min-width:0;">
+                          <div class="item-name" style="font-size:12.5px;">${ch.isDir ? '📁' : '📄'} ${escapeHtml(ch.name)}</div>
+                        </div>
+                      </div>
+                      <div class="item-size" style="font-size:12px;">${formatBytes(ch.bytes)}</div>
+                    </label>
+                  `).join('')}
+                </details>` : ''}
             `).join('')}
       </div>
     `;
@@ -326,6 +442,11 @@ async function loadCategoryView(category, title, desc) {
         path: el.dataset.path,
         bytes: Number(el.dataset.bytes || 0),
       }));
+      // F-19: Ana öğesi seçilmemiş alt öğeler tek tek eklenir
+      const parentSet = new Set(checked.map((c) => c.path));
+      for (const el of root.querySelectorAll('.cat-child:checked')) {
+        if (!parentSet.has(el.dataset.parent)) checked.push({ path: el.dataset.path, bytes: Number(el.dataset.bytes || 0) });
+      }
       if (checked.length === 0) {
         showToast('Önce en az bir öğe seçin.', 'warn');
         return;
@@ -765,9 +886,14 @@ async function loadSpaceLens(dirPath = null) {
     // Sunburst halka dilimleri (top 8)
     const topSlices = entries.slice(0, 8);
     const totalTop = topSlices.reduce((a, b) => a + b.bytes, 0) || 1;
+    // F-13: küçük dilimler en az %2 görünür, ardından toplam tam 1.0'a normalize edilir (2π taşması yok)
+    const rawFracs = topSlices.map((e) => Math.max(0.02, e.bytes / totalTop));
+    const fracSum = rawFracs.reduce((a, b) => a + b, 0) || 1;
     let angle = -Math.PI / 2;
-    const svgPaths = topSlices.map((e, i) => {
-      const frac = Math.max(0.02, e.bytes / totalTop);
+    const svgPaths = topSlices.length === 1
+      ? `<circle cx="130" cy="130" r="87" fill="none" stroke="${palette[0]}" stroke-width="50" class="sun-slice" data-path="${escapeHtml(topSlices[0].path)}" data-isdir="${topSlices[0].isDir ? '1' : '0'}"><title>${escapeHtml(topSlices[0].name)} (${formatBytes(topSlices[0].bytes)})</title></circle>`
+      : topSlices.map((e, i) => {
+      const frac = rawFracs[i] / fracSum;
       const nextAngle = angle + frac * Math.PI * 2;
       const rOut = 112; const rIn = 62;
       const cx = 130; const cy = 130;
@@ -819,7 +945,9 @@ async function loadSpaceLens(dirPath = null) {
               <div style="display:flex;align-items:center;gap:8px;">
                 <span class="item-size">${formatBytes(e.bytes)}</span>
                 ${e.isDir ? `<button class="btn btn-sm sl-open" data-path="${escapeHtml(e.path)}">Aç</button>` : ''}
-                <button class="btn btn-sm sl-collect" data-path="${escapeHtml(e.path)}" data-bytes="${e.bytes}">+ Sepet</button>
+                ${e.cloudOnly
+                  ? '<span class="pill" title="Bulutta duran öğe silinemez">Bulutta</span>'
+                  : `<button class="btn btn-sm sl-collect" data-path="${escapeHtml(e.path)}" data-bytes="${e.bytes}">${state.collector.some((x) => x.path === e.path) ? '− Sepetten Çıkar' : '+ Sepet'}</button>`}
               </div>
             </div>
           `).join('')}
@@ -835,14 +963,25 @@ async function loadSpaceLens(dirPath = null) {
         if (s.dataset.isdir === '1') loadSpaceLens(s.dataset.path);
       });
     });
+    // F-19: Sepete ekleme/çıkarma tüm taramayı yenilemez; yalnızca düğme ve sayaç güncellenir
+    const refreshCollectorButton = () => {
+      const btn = root.querySelector('#btn-sl-clean-collector');
+      if (!btn) return;
+      btn.disabled = state.collector.length === 0;
+      btn.textContent = `Sepeti Temizle (${state.collector.length})`;
+    };
     root.querySelectorAll('.sl-collect').forEach((b) => {
       b.addEventListener('click', () => {
         const p = b.dataset.path;
-        if (!state.collector.some((x) => x.path === p)) {
+        const idx = state.collector.findIndex((x) => x.path === p);
+        if (idx >= 0) {
+          state.collector.splice(idx, 1);
+          b.textContent = '+ Sepet';
+        } else {
           state.collector.push({ path: p, bytes: Number(b.dataset.bytes || 0) });
-          showToast('Sepete eklendi.');
-          loadSpaceLens(data.path);
+          b.textContent = '− Sepetten Çıkar';
         }
+        refreshCollectorButton();
       });
     });
     root.querySelector('#btn-sl-clean-collector')?.addEventListener('click', () => {
@@ -866,20 +1005,31 @@ async function loadSpaceLens(dirPath = null) {
 async function loadLargeAndDuplicates() {
   const root = document.getElementById('view-root');
   renderLoading(root, 'Büyük dosyalar ve SHA-256 birebir kopyalar taranıyor...');
+  const minMb = String(state.largeMinMb || 50);
   try {
-    const data = await api('GET /api/scan/large', {}, { min_mb: '50' });
+    const q = { min_mb: minMb };
+    if (state.largeDir) q.path = state.largeDir;
+    const data = await api('GET /api/scan/large', {}, q);
     root.innerHTML = `
       <div class="card" style="margin-bottom:16px;">
         <h2 style="margin:0 0 4px 0;font-size:18px;">Büyük &amp; Kopya (Duplicate) Dosyalar</h2>
         <div style="color:var(--muted);font-size:13px;">Taranan klasör: ${escapeHtml(data.root)} — SHA-256 ile doğrulanan kopya israfı: <strong style="color:var(--accent);">${formatBytes(data.totalWastedBytes)}</strong></div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center;">
+          <input id="large-dir" type="text" value="${escapeHtml(state.largeDir || data.root)}" style="flex:1;min-width:220px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
+          ${nativeBridge() ? '<button class="btn btn-sm" id="large-pick">Klasör Seç</button>' : ''}
+          <select id="large-min" style="padding:6px 10px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
+            ${[10, 50, 100, 500, 1024].map((v) => `<option value="${v}" ${String(v) === minMb ? 'selected' : ''}>${v >= 1024 ? '1 GB' : `${v} MB`}+</option>`).join('')}
+          </select>
+          <button class="btn btn-sm btn-primary" id="large-rescan">Tara</button>
+        </div>
       </div>
 
       <div class="grid-2">
         <div class="card">
-          <div class="card-title">50 MB+ Büyük Dosyalar (${data.largeFiles.length})</div>
+          <div class="card-title">${minMb} MB+ Büyük Dosyalar (${data.largeFiles.length})</div>
           <div class="item-list" style="margin-top:10px;">
             ${data.largeFiles.length === 0
-              ? '<div style="color:var(--muted);">50 MB üzeri dosya bulunamadı.</div>'
+              ? `<div style="color:var(--muted);">${minMb} MB üzeri dosya bulunamadı.</div>`
               : data.largeFiles.slice(0, 20).map((f) => `
                   <div class="item-row">
                     <div style="min-width:0;">
@@ -919,6 +1069,15 @@ async function loadLargeAndDuplicates() {
       </div>
     `;
     bindRevealButtons(root);
+    root.querySelector('#large-rescan')?.addEventListener('click', () => {
+      state.largeDir = root.querySelector('#large-dir')?.value.trim() || '';
+      state.largeMinMb = Number(root.querySelector('#large-min')?.value || 50);
+      loadLargeAndDuplicates();
+    });
+    root.querySelector('#large-pick')?.addEventListener('click', async () => {
+      const dir = await nativeBridge()?.pickDirectory();
+      if (dir) { state.largeDir = dir; loadLargeAndDuplicates(); }
+    });
     root.querySelector('#btn-clean-dups')?.addEventListener('click', () => {
       const redundant = [];
       for (const g of data.duplicates) {
@@ -1008,7 +1167,7 @@ function loadShredder() {
       <div style="display:flex;gap:8px;margin-bottom:14px;">
         <input id="shred-path-input" type="text" placeholder="Tam dosya/klasör yolu yapıştırın..." style="flex:1;padding:9px 12px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
         <button class="btn" id="btn-shred-add">Listeye Ekle</button>
-        ${window.OERBridge?.pickFiles ? '<button class="btn" id="btn-shred-pick">Dosya Seç</button>' : ''}
+        ${nativeBridge() ? '<button class="btn" id="btn-shred-pick">Dosya Seç</button>' : ''}
       </div>
       <div class="item-list" id="shred-list">
         ${state.shredQueue.length === 0
@@ -1035,7 +1194,7 @@ function loadShredder() {
     }
   });
   root.querySelector('#btn-shred-pick')?.addEventListener('click', async () => {
-    const picked = await window.OERBridge.pickFiles();
+    const picked = await nativeBridge()?.pickFiles();
     for (const p of picked || []) {
       if (!state.shredQueue.includes(p)) state.shredQueue.push(p);
     }
@@ -1117,6 +1276,13 @@ async function loadSettingsView() {
             <input type="checkbox" id="chk-dryrun" ${s.dryRunMode ? 'checked' : ''} />
             <span><strong>Simülasyon (Dry-Run) Modu</strong> — Test amaçlı hiçbir dosyayı silmez</span>
           </label>
+          <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <input type="checkbox" id="chk-scheduler" ${s.scheduler?.enabled ? 'checked' : ''} />
+            <span><strong>Günlük Otomatik Güvenli Temizlik</strong> — yalnızca güvenli önbellekler Çöp Kutusuna taşınır, saat:</span>
+            <select id="sel-scheduler-hour" style="padding:4px 8px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
+              ${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${(s.scheduler?.hour ?? 3) === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}
+            </select>
+          </label>
         </div>
       </div>
 
@@ -1124,6 +1290,7 @@ async function loadSettingsView() {
         <div class="card-title">Korunan Klasörler (İstisna Listesi / Whitelist)</div>
         <div style="display:flex;gap:8px;margin-top:10px;">
           <input id="wl-input" type="text" placeholder="Korunacak klasör yolu..." style="flex:1;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
+          ${nativeBridge() ? '<button class="btn btn-sm" id="btn-wl-pick">Klasör Seç</button>' : ''}
           <button class="btn btn-sm btn-primary" id="btn-wl-add">Ekle</button>
         </div>
         <div class="item-list" style="margin-top:10px;">
@@ -1141,13 +1308,29 @@ async function loadSettingsView() {
 
     <div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
       <div>
-        <div style="font-weight:700;">OER Temizlik Robotu v${escapeHtml(state.meta.version)} (Build ${escapeHtml(state.meta.build)})</div>
-        <div style="font-size:12.5px;color:var(--muted);" id="update-status-text">GitHub Releases üzerinden ücretsiz güncelleme kontrolü</div>
+        <div style="font-weight:700;">Clean My OER v${escapeHtml(state.meta.version)} (Build ${escapeHtml(state.meta.build)})</div>
+        <div style="font-size:12.5px;color:var(--muted);" id="update-status-text">Güncellemeler arka planda otomatik indirilir, doğrulanır ve uygulama boştayken kurulur.</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         ${state.meta.platform === 'macos' ? '<button class="btn" id="btn-settings-fda">Tam Disk Erişimi</button>' : ''}
         <button class="btn" id="btn-export-logs">↓ ${escapeHtml(t('actions.exportLogs'))}</button>
         <button class="btn btn-primary" id="btn-check-update">↻ ${escapeHtml(t('actions.checkUpdates'))}</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+      <div class="card-title">Geri Bildirim &amp; Çökme Raporu</div>
+      <div style="font-size:12.5px;color:var(--muted);margin:6px 0 10px 0;">Hata, çökme veya öneri bildirin. Sürüm ve platform bilgisi otomatik eklenir; günlük dosyası bilgisayarınıza kaydedilir, siz eklemedikçe gönderilmez.</div>
+      <div style="display:flex;gap:8px;margin-bottom:8px;">
+        <select id="feedback-kind" style="padding:6px 10px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
+          <option value="Hata">Hata</option>
+          <option value="Çökme">Çökme</option>
+          <option value="Öneri">Öneri</option>
+        </select>
+      </div>
+      <textarea id="feedback-text" rows="4" placeholder="Ne oldu? Hangi ekrandaydınız?" style="width:100%;box-sizing:border-box;padding:9px 12px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--text);resize:vertical;"></textarea>
+      <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+        <button class="btn btn-primary" id="btn-feedback-send">Gönder</button>
       </div>
     </div>
   `;
@@ -1190,6 +1373,15 @@ async function loadSettingsView() {
     applyI18nLabels();
   });
 
+  const saveScheduler = async () => {
+    const enabled = root.querySelector('#chk-scheduler')?.checked || false;
+    const hour = Number(root.querySelector('#sel-scheduler-hour')?.value || 3);
+    state.settings = await api('POST /api/settings', { scheduler: { enabled, hour, minute: 0, safeOnly: true } });
+    showToast(enabled ? `Her gün ${String(hour).padStart(2, '0')}:00'da güvenli temizlik yapılacak.` : 'Otomatik temizlik kapatıldı.');
+  };
+  root.querySelector('#chk-scheduler')?.addEventListener('change', saveScheduler);
+  root.querySelector('#sel-scheduler-hour')?.addEventListener('change', saveScheduler);
+
   root.querySelector('#chk-dryrun')?.addEventListener('change', async (e) => {
     state.settings = await api('POST /api/settings', { dryRunMode: e.target.checked });
     applyI18nLabels();
@@ -1199,6 +1391,14 @@ async function loadSettingsView() {
     const val = root.querySelector('#wl-input').value.trim();
     if (!val) return;
     const next = [...(state.settings.whitelist || []), val];
+    state.settings = await api('POST /api/settings', { whitelist: next });
+    loadSettingsView();
+  });
+
+  root.querySelector('#btn-wl-pick')?.addEventListener('click', async () => {
+    const dir = await nativeBridge()?.pickDirectory();
+    if (!dir) return;
+    const next = Array.from(new Set([...(state.settings.whitelist || []), dir]));
     state.settings = await api('POST /api/settings', { whitelist: next });
     loadSettingsView();
   });
@@ -1232,16 +1432,36 @@ async function loadSettingsView() {
   root.querySelector('#btn-check-update')?.addEventListener('click', async () => {
     const statusEl = root.querySelector('#update-status-text');
     statusEl.textContent = 'GitHub Releases kontrol ediliyor...';
-    const info = await api('GET /api/update/check');
-    statusEl.textContent = `Durum: ${info.status} (Mevcut: v${info.currentVersion}, Son: v${info.latestVersion})`;
-    if (info.hasUpdate) {
-      showToast(`Yeni sürüm bulundu (v${info.latestVersion}), otomatik indiriliyor...`);
-      const inst = await api('POST /api/update/install');
-      statusEl.textContent = inst.message || info.status;
-      showToast(inst.message || 'Güncelleme tamamlandı', inst.ok ? 'info' : 'warn');
-    } else {
-      showToast(info.status);
+    try {
+      if (window.OERBridge?.checkUpdate) {
+        const r = await window.OERBridge.checkUpdate();
+        statusEl.textContent = r.upToDate ? 'Uygulama güncel.' : (r.staged ? `v${r.version} indirildi ve doğrulandı; uygulama boştayken veya kapanırken otomatik kurulacak.` : (r.message || 'Kontrol tamamlandı.'));
+        return;
+      }
+      const info = await api('GET /api/update/check');
+      statusEl.textContent = info.hasUpdate
+        ? `v${info.latestVersion} mevcut; arka planda indirilip uygulama boştayken veya kapanırken otomatik kurulacak. (macOS menüsü: Güncellemeleri Kontrol Et)`
+        : `Durum: ${info.status} (v${info.currentVersion})`;
+    } catch (err) {
+      statusEl.textContent = `Kontrol edilemedi: ${err.message}`;
     }
+  });
+
+  // F-17: Geri Bildirim & Çökme Raporu
+  root.querySelector('#btn-feedback-send')?.addEventListener('click', async () => {
+    const text = (root.querySelector('#feedback-text')?.value || '').trim();
+    const kind = root.querySelector('#feedback-kind')?.value || 'Hata';
+    if (!text) { showToast('Lütfen kısa bir açıklama yazın.', 'warn'); return; }
+    let logInfo = '';
+    try {
+      const res = await api('POST /api/logs/export');
+      logInfo = res.filePath ? `\n\nGünlük dosyası bilgisayarda kaydedildi (gerekirse ekleyin): ${res.filePath.split(/[\\/]/).pop()}` : '';
+    } catch { /* günlük alınamadıysa yine de gönder */ }
+    const meta = state.meta || {};
+    const body = `**Tür:** ${kind}\n**Sürüm:** v${meta.version || '?'} (build ${meta.build || '?'})\n**Platform:** ${meta.platform || '?'} ${meta.arch || ''}\n\n${text}${logInfo}`;
+    const url = `https://github.com/oerium/Clean-My-Oer/issues/new?title=${encodeURIComponent(`[${kind}] ${text.slice(0, 60)}`)}&body=${encodeURIComponent(body)}`;
+    await openExternalUrl(url);
+    showToast('Geri bildirim formu tarayıcıda açıldı. Teşekkürler!');
   });
 }
 
@@ -1261,8 +1481,21 @@ function setActiveNav(view) {
   document.getElementById('topbar-title').textContent = t(`nav.${view}`);
 }
 
+/**
+ * F-13: Her ekran geçişinde #view-root yenisiyle değiştirilir. Yavaş biten eski bir tarama
+ * artık sayfadan ayrılmış eski kapsayıcıya yazar; yeni açılan ekranı ezemez.
+ */
+function resetViewRoot() {
+  const old = document.getElementById('view-root');
+  if (!old) return null;
+  const fresh = old.cloneNode(false);
+  old.replaceWith(fresh);
+  return fresh;
+}
+
 async function switchView(view) {
   setActiveNav(view);
+  resetViewRoot();
   switch (view) {
     case 'smart': return loadSmartCare();
     case 'junk': return loadCategoryView('junk', 'Sistem Önbellekleri', 'Tarayıcı, geliştirici ve uygulama önbellekleri (şifreler ve oturumlar korunur)');
@@ -1311,33 +1544,8 @@ async function boot() {
     applyThemeToDocument(settings);
     applyI18nLabels();
     await switchView('smart');
-    // Açılışta arka planda sessiz güncelleme kontrolü (yeni sürüm varsa tek tıkla güncelleme butonu çıkar)
-    setTimeout(async () => {
-      try {
-        const info = await api('GET /api/update/check');
-        if (info?.hasUpdate) {
-          const topRight = document.querySelector('.topbar-right');
-          if (topRight && !document.getElementById('btn-auto-update')) {
-            const btn = document.createElement('button');
-            btn.id = 'btn-auto-update';
-            btn.className = 'btn btn-sm btn-primary';
-            btn.textContent = `⬇ v${info.latestVersion} Güncelle`;
-            btn.addEventListener('click', async () => {
-              btn.disabled = true;
-              btn.textContent = 'İndiriliyor...';
-              const inst = await api('POST /api/update/install');
-              showToast(inst.message || 'Güncelleme başlatıldı', inst.ok ? 'info' : 'warn');
-              if (!inst.ok) { btn.disabled = false; btn.textContent = `⬇ v${info.latestVersion} Güncelle`; }
-            });
-            topRight.prepend(btn);
-            showToast(`Yeni sürüm hazır: v${info.latestVersion} — Üst çubuktan tek tıkla güncelleyebilirsiniz.`);
-          }
-        }
-      } catch {
-        // Çevrimdışıysa sessizce geç
-      }
-    }, 1800);
-  } catch (err) {
+    // Güncellemeler kabuk tarafından arka planda otomatik yapılır (tek hat); arayüz yalnızca bilgi verir
+    } catch (err) {
     renderLoadError(document.getElementById('view-root'), `Uygulama başlatılamadı: ${err.message}`, boot);
   }
 }

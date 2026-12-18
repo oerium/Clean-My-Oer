@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Tasarım Temaları & Canlı Renk Stüdyosu
+ * Clean My OER — Tasarım Temaları & Canlı Renk Stüdyosu
  * 6 özenle seçilmiş tema + kullanıcıya özel renk seçici + otomatik WCAG kontrast koruması.
  */
 
@@ -141,4 +141,8 @@ export function applyThemeToDocument(settings) {
   root.style.setProperty('--accent-contrast', getContrastTextColor(accent));
   root.style.setProperty('--danger', preset.danger);
   root.style.setProperty('--warn', preset.warn);
+  // F-19: Özel yan menü rengi açık/koyu olsa da yan menü yazıları okunur kalır
+  const sidebarText = getContrastTextColor(sidebar);
+  root.style.setProperty('--sidebar-text', sidebarText);
+  root.style.setProperty('--sidebar-muted', sidebarText === '#FFFFFF' ? 'rgba(255,255,255,0.68)' : 'rgba(11,17,23,0.62)');
 }

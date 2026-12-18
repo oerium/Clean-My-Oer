@@ -1,10 +1,10 @@
 {
-  "name": "OER Temizlik Robotu",
-  "version": "3.0.10",
-  "build": 309,
-  "releaseDate": "2026-12-15",
+  "name": "Clean My OER",
+  "version": "3.1.0",
+  "build": 310,
+  "releaseDate": "2026-12-18",
   "githubRepo": "oerium/Clean-My-Oer",
   "minMacOS": "14.0",
   "minWindows": "10.0.19041",
-  "notes": "v3.0.3 Windows tam kararlılık ve macOS paritesi sürümü: Windows Geri Dönüşüm Kutusu, bulut placeholder koruması, başlangıç öğeleri yönetimi, 6/6 bakım görevi, UAC yönetici onayı ve 4 çözünürlüklü uygulama ikonu."
+  "notes": "v3.1.0: Yeni adıyla Clean My OER. Arka planda sessiz ve doğrulamalı otomatik güncelleme (SHA-256 zorunlu, yedekli kurulum, işlem sürerken kapanmaz), alt klasör ve bulut dosyası silme koruması, gömülü Node.js (macOS), Geri Bildirim bölümü, günlük otomatik güvenli temizlik ve çok sayıda hata düzeltmesi."
 }

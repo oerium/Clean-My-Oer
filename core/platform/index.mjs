@@ -1,5 +1,5 @@
 /**
- * OER Temizlik Robotu v3 — Birleşik Platform Seçici
+ * Clean My OER — Birleşik Platform Seçici
  * macOS, Windows ve Linux (CI testleri) için tek arayüz sunar.
  */
 
