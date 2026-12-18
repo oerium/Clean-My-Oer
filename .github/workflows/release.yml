@@ -69,11 +69,11 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
-      - name: Test portable update, modified package and cancellation
-        run: node electron/worker.test.cjs
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
+      - name: Test portable update, modified package and cancellation
+        run: node electron/worker.test.cjs
       - name: Windows Testlerini Çalıştır
         run: node tests/run_all_tests.mjs
       - name: Bağımlılıkları Yükle ve Windows Paketlerini Derle

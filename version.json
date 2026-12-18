@@ -1,10 +1,10 @@
 {
   "name": "Clean My OER",
-  "version": "3.1.1",
-  "build": 311,
-  "releaseDate": "2026-12-18",
+  "version": "3.1.2",
+  "build": 312,
+  "releaseDate": "2026-12-19",
   "githubRepo": "oerium/Clean-My-Oer",
   "minMacOS": "14.0",
   "minWindows": "10.0.19041",
-  "notes": "v3.1.1: Windows sessiz otomatik güncelleme düzeltmesi (oneClick + perMachine:false NSIS kurucu, tüm Electron alt süreç kilidi temizliği, portable yeniden deneme döngüsü, yeni kurulum yolu çözümleme ve updater.log kaydı)."
+  "notes": "v3.1.2: Güçlendirilmiş macOS & Windows otomatik güncelleme (.ready/.go el sıkışması, çift SHA-256 doğrulaması, ProductVersion kontrolü, sağlıklı açılış doğrulaması ile otomatik geri alma, draft-verify yayın kapısı ve üretimde kapalı test-feed)."
 }
