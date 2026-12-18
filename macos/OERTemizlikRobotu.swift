@@ -425,6 +425,15 @@ final class OERUpdater {
 
     init(repo: String) { self.repo = repo }
 
+    /// Uçtan uca test için yalnızca yerel (127.0.0.1) yayın beslemesine izin verilir; aksi halde GitHub kullanılır.
+    private var feedBase: String {
+        if let f = ProcessInfo.processInfo.environment["OER_UPDATE_FEED"], f.hasPrefix("http://127.0.0.1:") {
+            return f.hasSuffix("/") ? String(f.dropLast()) : f
+        }
+        return "https://github.com/\(repo)"
+    }
+    private var fastMode: Bool { ProcessInfo.processInfo.environment["OER_UPDATE_FEED"]?.hasPrefix("http://127.0.0.1:") == true }
+
     static func isNewer(_ remote: String, than current: String) -> Bool {
         let a = remote.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").map { Int($0) ?? 0 }
         let b = current.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").map { Int($0) ?? 0 }
@@ -437,7 +446,7 @@ final class OERUpdater {
     }
 
     func start() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.checkNow(interactive: false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (fastMode ? 2 : 20)) { [weak self] in self?.checkNow(interactive: false) }
         timer = Timer.scheduledTimer(withTimeInterval: 3 * 3600, repeats: true) { [weak self] _ in self?.checkNow(interactive: false) }
         // Hazır güncelleme varken: uygulama arka plandayken ve çekirdek boştayken sessizce kur
         idleTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.tryApplyWhenIdle() }
@@ -470,7 +479,7 @@ final class OERUpdater {
     }
 
     private func resolveLatestTag(_ completion: @escaping (String?) -> Void) {
-        guard let url = URL(string: "https://github.com/\(repo)/releases/latest") else { completion(nil); return }
+        guard let url = URL(string: "\(feedBase)/releases/latest") else { completion(nil); return }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.httpMethod = "HEAD"
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -487,7 +496,7 @@ final class OERUpdater {
     }
 
     private func downloadAndStage(tag: String, version: String, interactive: Bool) {
-        let base = "https://github.com/\(repo)/releases/download/\(tag)/"
+        let base = "\(feedBase)/releases/download/\(tag)/"
         guard let sumsURL = URL(string: base + "SHA256SUMS.txt") else { working = false; return }
         URLSession.shared.dataTask(with: URLRequest(url: sumsURL, timeoutInterval: 30)) { [weak self] data, resp, _ in
             guard let self else { return }
@@ -596,21 +605,20 @@ final class OERUpdater {
         // Zip-Slip: tüm girdiler tek bir .app klasörü altında ve göreli olmalı
         let list = run("/usr/bin/zipinfo", ["-1", zipURL.path])
         guard list.status == 0 else { throw fail("Arşiv listelenemedi") }
-        let entries = list.out.split(whereSeparator: \.isNewline).map(String.init)
-        guard let first = entries.first, let top = first.split(separator: "/").first, top.hasSuffix(".app") else {
+        // ditto --sequesterRsrc kaynak çatallarını __MACOSX/ altına koyar; bunlar yok sayılır
+        let entries = list.out.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.hasPrefix("__MACOSX/") }
+        guard let first = entries.first, let topSub = first.split(separator: "/").first, topSub.hasSuffix(".app") else {
             throw fail("Arşivde .app bulunamadı")
         }
-        for e in entries {
-            if e.hasPrefix("/") || e.split(separator: "/").contains("..") || !(e.hasPrefix("\(top)/") || e == String(top)) {
-                if e.hasPrefix("__MACOSX/") { continue }
-                throw fail("Güvensiz arşiv girdisi: \(e)")
-            }
+        let top = String(topSub)
+        for e in entries where e.hasPrefix("/") || e.split(separator: "/").contains("..") || !(e == top || e.hasPrefix(top + "/")) {
+            throw fail("Güvensiz arşiv girdisi: \(e)")
         }
 
         let extractDir = stageDir.appendingPathComponent("x", isDirectory: true)
         try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
         guard run("/usr/bin/ditto", ["-x", "-k", zipURL.path, extractDir.path]).status == 0 else { throw fail("Arşiv açılamadı") }
-        let newApp = extractDir.appendingPathComponent(String(top))
+        let newApp = extractDir.appendingPathComponent(top)
 
         // Kimlik ve sürüm denetimi: başka bir uygulama veya eski sürüm kurulamaz
         guard let nb = Bundle(url: newApp), nb.bundleIdentifier == Bundle.main.bundleIdentifier else { throw fail("Paket kimliği uyuşmuyor") }
@@ -700,6 +708,12 @@ final class OERUpdater {
         }
     }
 }
+
+// SIGTERM (ör. sistem araçları, testler) düzgün kapanış olarak işlenir: hazır güncelleme kurulur, çekirdek kapatılır
+signal(SIGTERM, SIG_IGN)
+let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+sigtermSource.setEventHandler { NSApp.terminate(nil) }
+sigtermSource.resume()
 
 let app = NSApplication.shared
 let delegate = OERAppDelegate()

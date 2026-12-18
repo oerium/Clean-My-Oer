@@ -49,6 +49,19 @@ jobs:
             dist/*.dmg
             dist/*.zip
 
+  e2e-macos-update:
+    name: macOS Uçtan Uca Güncelleme Testi
+    needs: test-core
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Eski sürüm -> yeni sürüm arka plan güncellemesi, ad geçişi ve bozuk paket reddi
+        run: bash scripts/e2e_macos_update.sh
+
   build-windows:
     name: Windows 64-bit (Setup.exe + Portable.exe)
     needs: test-core
@@ -76,7 +89,7 @@ jobs:
   publish-release:
     name: Birleşik GitHub Release Yayınla
     # İki platform da başarılı olmadan yayın yapılmaz (macOS'suz yayın + eski sürüm silme sorunu giderildi)
-    needs: [build-macos-native, build-windows]
+    needs: [build-macos-native, build-windows, e2e-macos-update]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
