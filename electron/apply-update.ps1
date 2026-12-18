@@ -25,8 +25,29 @@ function Confirm-Package($file) {
     throw "Package checksum mismatch (actual=$actual expected=$($env:OER_SHA))"
   }
 }
+function Test-TrustedRoot($candidatePath, $trustedRoots) {
+  try {
+    $full = [System.IO.Path]::GetFullPath($candidatePath)
+    foreach ($root in $trustedRoots) {
+      if (-not $root) { continue }
+      $norm = [System.IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+      if ($full.StartsWith($norm, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+  } catch {}
+  return $false
+}
+function Test-VersionMatch($pv, $fv, $ver) {
+  if ($pv) { return ($pv -eq $ver -or $pv -eq "$ver.0") }
+  return ($fv -eq $ver -or $fv -eq "$ver.0")
+}
 function Find-InstalledApp($paths) {
   $ver = [string]$env:OER_VERSION
+  $folders = @($env:OER_FOLDERS.Split('|') | Where-Object { $_ })
+  $trustedRoots = @()
+  if ($env:LOCALAPPDATA) { $trustedRoots += (Join-Path $env:LOCALAPPDATA 'Programs') }
+  if ($env:ProgramFiles) { $trustedRoots += $env:ProgramFiles }
+  if (${env:ProgramFiles(x86)}) { $trustedRoots += ${env:ProgramFiles(x86)} }
+  if ($exe) { try { $trustedRoots += [System.IO.Path]::GetDirectoryName($exe) } catch {} }
   $regKeys = @(
     'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
     'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -34,15 +55,22 @@ function Find-InstalledApp($paths) {
   )
   for ($try = 0; $try -lt 10; $try++) {
     $all = New-Object System.Collections.Generic.List[string]
-    foreach ($p in $paths) { if ($p -and -not $all.Contains($p)) { $all.Add($p) } }
+    foreach ($p in $paths) {
+      if ($p -and (Test-TrustedRoot $p $trustedRoots) -and -not $all.Contains($p)) { $all.Add($p) }
+    }
     foreach ($rk in $regKeys) {
       try {
         foreach ($item in (Get-ItemProperty -Path $rk -ErrorAction SilentlyContinue)) {
-          $loc = [string]$item.InstallLocation
-          if ($loc) {
-            $cand = Join-Path $loc.Trim('"') $env:OER_BINARY
-            if (-not $all.Contains($cand)) { $all.Add($cand) }
+          $disp = ([string]$item.DisplayName).Trim()
+          $loc = ([string]$item.InstallLocation).Trim().Trim('"')
+          if (-not $loc -or -not $disp) { continue }
+          $matched = $false
+          foreach ($f in $folders) {
+            if ($disp -ieq $f -or $disp.IndexOf($f, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $matched = $true; break }
           }
+          if (-not $matched) { continue }
+          $cand = Join-Path $loc $env:OER_BINARY
+          if ((Test-TrustedRoot $cand $trustedRoots) -and -not $all.Contains($cand)) { $all.Add($cand) }
         }
       } catch {}
     }
@@ -53,7 +81,7 @@ function Find-InstalledApp($paths) {
         $pv = ([string]$info.ProductVersion).Trim()
         $fv = ([string]$info.FileVersion).Trim()
         $seen += "$candidate (pv=$pv fv=$fv)"
-        if ($pv -eq $ver -or $pv -eq "$ver.0" -or $fv -eq $ver -or $fv -eq "$ver.0") {
+        if (Test-VersionMatch $pv $fv $ver) {
           return $candidate
         }
       }

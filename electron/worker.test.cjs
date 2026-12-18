@@ -50,7 +50,29 @@ async function exercise(mode) {
   }
 }
 
+async function exercisePolicy() {
+  const psSrc = fs.readFileSync(path.join(__dirname, 'apply-update.ps1'), 'utf8');
+  const helperSrc = psSrc.slice(psSrc.indexOf('function Test-TrustedRoot'), psSrc.indexOf('function Find-InstalledApp'));
+  const probe = [
+    helperSrc,
+    '$roots = @("C:\\Users\\test\\AppData\\Local\\Programs", "C:\\Program Files")',
+    'if (-not (Test-TrustedRoot "C:\\Users\\test\\AppData\\Local\\Programs\\clean-my-oer\\app.exe" $roots)) { exit 10 }',
+    'if (Test-TrustedRoot "C:\\Temp\\evil.exe" $roots) { exit 11 }',
+    'if (Test-TrustedRoot "C:\\Program FilesEvil\\app.exe" $roots) { exit 12 }',
+    'if (-not (Test-VersionMatch "3.1.4" "3.1.4.0" "3.1.4")) { exit 13 }',
+    'if (Test-VersionMatch "1.0.0" "3.1.4.0" "3.1.4") { exit 14 }',
+    'if (-not (Test-VersionMatch "" "3.1.4.0" "3.1.4")) { exit 15 }',
+    'if (Test-VersionMatch "" "1.0.0.0" "3.1.4") { exit 16 }',
+    'exit 0'
+  ].join('\n');
+  const p = spawn(process.env.OER_TEST_SHELL || 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', probe], { stdio: 'inherit' });
+  const [code] = await once(p, 'exit');
+  assert.equal(code, 0, `policy check failed with code ${code}`);
+  console.log('PASS policy');
+}
+
 (async () => {
   if (process.argv[2]) return exercise('setup');
+  await exercisePolicy();
   for (const mode of ['valid','changed','cancel']) await exercise(mode);
 })().catch(error => { console.error(error); process.exitCode = 1; });
