@@ -522,6 +522,13 @@ console.log('\n=== 5. v3.1 VERİ KAYBI, GÜNCELLEYİCİ & EŞLEŞME REGRESYON TE
     assert.equal(p.build.appId, 'com.oer.temizlikrobotu');
   });
 
+  await runTest('Genişletilmiş yaratıcı/anahtar uzantıları (.psd/.ai/.fig/.lrcat/.blend/.pem) kilitli', async () => {
+    for (const ext of ['.psd', '.psb', '.ai', '.indd', '.fig', '.fcpbundle', '.blend', '.c4d', '.lrcat', '.pem', '.p12']) {
+      const check = isPathProtectedForDeletion(path.join(regDir, `proje${ext}`), []);
+      assert.equal(check.protected, true, `${ext} korunmalıydı`);
+    }
+  });
+
   if (prevCfg === undefined) delete process.env.OER_CONFIG_DIR; else process.env.OER_CONFIG_DIR = prevCfg;
   await fsp.rm(regDir, { recursive: true, force: true });
 }
