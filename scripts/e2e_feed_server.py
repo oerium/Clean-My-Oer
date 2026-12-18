@@ -8,11 +8,13 @@ TAG = sys.argv[2]
 PORT = int(sys.argv[3])
 
 
-class Handler(http.server.SimpleHTTPRequestHandler):
+class Handler(http.server.BaseHTTPRequestHandler):
     def _route(self):
         if self.path.rstrip('/') == '/releases/latest':
             self.send_response(302)
             self.send_header('Location', f'/releases/tag/{TAG}')
+            self.send_header('Content-Length', '0')
+            self.send_header('Connection', 'close')
             self.end_headers()
             return None
         if self.path.startswith('/releases/tag/'):
@@ -33,6 +35,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 return data
         self.send_response(404)
+        self.send_header('Content-Length', '0')
+        self.send_header('Connection', 'close')
         self.end_headers()
         return None
 

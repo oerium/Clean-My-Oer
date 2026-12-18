@@ -45,10 +45,11 @@ sleep 3; quit_app
 echo "   OK: OER Temizlik Robotu.app -> Clean My OER.app"
 
 APP="$APPS/Clean My OER.app"
-python3 "$ROOT/scripts/e2e_feed_server.py" "$FEED" "v$NEW_VER" 8765 2>"$E/feed.log" &
+python3 -u "$ROOT/scripts/e2e_feed_server.py" "$FEED" "v$NEW_VER" 8765 2>"$E/feed.log" &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null || true; quit_app' EXIT
-sleep 1
+for _ in $(seq 1 20); do curl -s -o /dev/null -m 2 "http://127.0.0.1:8765/releases/latest" && break; sleep 0.5; done
+echo "   Besleme: $(curl -sI -m 5 http://127.0.0.1:8765/releases/latest | tr -d '\r' | grep -i '^location' || echo 'YANIT YOK')"
 
 echo "==> 2) Bozuk SHA-256 reddedilmeli"
 printf '%s  %s\n' "$(printf '0%.0s' $(seq 1 64))" "$ZIP" > "$FEED/SHA256SUMS.txt"
