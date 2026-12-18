@@ -1,7 +1,7 @@
 {
   "name": "clean-my-oer",
   "productName": "Clean My OER",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "macOS ve Windows için güvenli sistem temizleme ve Alan Merceği uygulaması.",
   "main": "electron/main.js",
   "type": "module",
@@ -33,9 +33,9 @@
       ]
     },
     "nsis": {
-      "oneClick": false,
+      "oneClick": true,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
+      "runAfterFinish": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Clean My OER",
