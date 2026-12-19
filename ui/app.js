@@ -1517,7 +1517,7 @@ async function switchView(view) {
       root.innerHTML = '<div class="card"><h2>Enerji etkisi · CPU</h2><p>İşlemci yüküne göre tahmin. Grafik kartı, ekran ve gerçek pil tüketimi ölçülmez.</p><div id="energy-list">Ölçülüyor…</div></div>';
       const list=root.querySelector('#energy-list');
       async function refresh() {
-        if (!root.isConnected) return;
+        if (!list.isConnected) return;
         if (!document.hidden) {
           try {
             const data=await api('GET /api/process-load');
@@ -1525,7 +1525,7 @@ async function switchView(view) {
               (data.items.map(([name,cpu])=>`<div class="item-row"><span>${escapeHtml(name)}</span><strong>%${cpu.toFixed(1)}</strong></div>`).join('')||'Ölçüm yok');
           } catch(e) { list.textContent=e.message; }
         }
-        if (root.isConnected) setTimeout(refresh,15000);
+        if (list.isConnected) setTimeout(refresh,15000);
       }
       return refresh();
     }

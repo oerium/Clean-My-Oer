@@ -121,6 +121,8 @@ export { startScheduler };
 /** API yönlendirici — hem HTTP sunucusu hem Electron IPC aynı çekirdek fonksiyonları kullanır. */
 export async function dispatchApi(route, payload = {}, query = {}) {
   if (route === 'GET /api/busy') return getBusyState();
+  // Passive CPU polling must never postpone idle updates.
+  if (route === 'GET /api/process-load') return processLoad();
   const tracked = !NON_BUSY_ROUTES.has(route);
   if (tracked) busyCount += 1;
   try {
@@ -143,7 +145,6 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
         platform: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux',
         arch: process.arch,
       };
-    case 'GET /api/process-load': return processLoad();
     case 'GET /api/cleanup-history': return history();
     case 'POST /api/studio/scan': return studioScan(payload);
     case 'POST /api/studio/action': return studioAction(payload);
