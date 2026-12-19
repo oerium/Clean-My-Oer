@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: '22'
       - run: node scripts/check-version.mjs
-      - run: node tests/run_all_tests.mjs
+      - run: node tests/run_all_tests.mjs && node tests/studio.mjs
       - name: Tüm JS dosyalarında sözdizimi denetimi
         shell: bash
         run: for f in core/*.mjs core/platform/*.mjs electron/*.js electron/*.cjs ui/*.js scripts/*.mjs; do node --check "$f"; done

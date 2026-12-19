@@ -538,3 +538,11 @@ html, body {
 /* F-19: yan menü metinleri özel arka plan rengine göre kontrastlı */
 .sidebar .nav-btn:not(.active) { color: var(--sidebar-text, var(--text)); }
 .sidebar .nav-group, .sidebar .muted, .sidebar-footer { color: var(--sidebar-muted, var(--muted)); }
+
+.studio-tools { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:14px; }
+.studio-tools input,.studio-tools select { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:9px; }
+.studio-tools input { flex:1; min-width:180px; }
+.studio-tools [hidden] { display:none; }
+.studio-list { max-height:340px; overflow:auto; }
+.studio-list .item-row { gap:12px; cursor:pointer; }
+.studio-list .item-path { white-space:normal; overflow-wrap:anywhere; }

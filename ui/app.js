@@ -6,6 +6,7 @@
  */
 
 import { THEME_PRESETS, applyThemeToDocument } from './themes.js';
+import {studio} from './studio.js';
 import { I18N } from './i18n.js';
 import { TR_EN, TR_EN_PATTERNS } from './i18n-en.js';
 
@@ -723,7 +724,7 @@ async function loadApps(tab = 'installed') {
         <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
           <div>
             <h2 style="margin:0 0 4px 0;font-size:18px;">Uygulama Kaldırıcı &amp; Silinmiş Uygulama Atıkları</h2>
-            <div style="color:var(--muted);font-size:13px;">Sistem ve kurulu uygulamalar korunarak tespit edilen yetim atık: <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong> (${items.length} öğe)</div>
+            <div style="color:var(--muted);font-size:13px;">Kurulu uygulama eşleşmesi bulunamayan adaylar. Silmeden önce konum ve tarihi inceleyin. <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong> (${items.length} öğe)</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-sm" id="tab-installed">Kurulu Uygulamalar</button>
@@ -739,7 +740,7 @@ async function loadApps(tab = 'installed') {
                   <div class="item-left">
                     <input type="checkbox" class="leftover-check" data-path="${escapeHtml(it.path)}" data-bytes="${it.bytes}" />
                     <div style="min-width:0;">
-                      <div class="item-name">${escapeHtml(it.name)} <span class="pill">${escapeHtml(it.location)}</span></div>
+                      <div class="item-name">${escapeHtml(it.name)} <span class="pill">${escapeHtml(it.location)}</span> · ${new Date(it.modifiedAt).toLocaleDateString()}</div>
                       <div class="item-path">${escapeHtml(it.path)}</div>
                     </div>
                   </div>
@@ -762,7 +763,7 @@ async function loadApps(tab = 'installed') {
           items: checked,
           confirmLabel: 'Atıkları Temizle',
           onConfirm: async () => {
-            const res = await api('POST /api/clean', { paths: checked.map((c) => c.path) });
+            const res = await api('POST /api/clean', { paths: checked.map((c) => c.path), mode: 'trash' });
             const skipMsg = res.skippedCount > 0 ? ` (${res.skippedCount} kilitli öğe atlandı)` : '';
             showToast(`${res.cleanedCount} atık temizlendi — ${formatBytes(res.freedBytes)} açıldı${skipMsg}.`);
             await loadApps('leftovers');
@@ -1511,6 +1512,29 @@ async function switchView(view) {
     case 'leftovers': return loadApps('leftovers');
     case 'extensions': return loadExtensions();
     case 'spacelens': return loadSpaceLens();
+    case 'energy': {
+      const root = document.getElementById('view-root');
+      root.innerHTML = '<div class="card"><h2>Enerji etkisi · CPU</h2><p>İşlemci yüküne göre tahmin. Grafik kartı, ekran ve gerçek pil tüketimi ölçülmez.</p><div id="energy-list">Ölçülüyor…</div></div>';
+      const list=root.querySelector('#energy-list');
+      async function refresh() {
+        if (!root.isConnected) return;
+        if (!document.hidden) {
+          try {
+            const data=await api('GET /api/process-load');
+            list.innerHTML='<p class="item-path">'+new Date(data.time).toLocaleTimeString()+' · 15 saniyede bir</p>'+
+              (data.items.map(([name,cpu])=>`<div class="item-row"><span>${escapeHtml(name)}</span><strong>%${cpu.toFixed(1)}</strong></div>`).join('')||'Ölçüm yok');
+          } catch(e) { list.textContent=e.message; }
+        }
+        if (root.isConnected) setTimeout(refresh,15000);
+      }
+      return refresh();
+    }
+    case 'history':
+    case 'studio': {
+      const root = document.getElementById('view-root');
+      return studio(root, {api,nativeBridge,escapeHtml,showToast,formatBytes,openConfirmModal},view==='history')
+        .catch(err=>renderLoadError(root,err.message,()=>switchView(view)));
+    }
     case 'large': return loadLargeAndDuplicates();
     case 'drives': return loadDrives();
     case 'shredder': return loadShredder();
@@ -1518,6 +1542,21 @@ async function switchView(view) {
     default: return loadSmartCare();
   }
 }
+
+document.getElementById('quick-update')?.addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.textContent = 'Kontrol ediliyor…';
+  try {
+    if (window.OERNative?.checkUpdate) return await window.OERNative.checkUpdate();
+    if (!window.OERBridge?.checkUpdate) return await switchView('settings');
+    const r = await window.OERBridge.checkUpdate();
+    showToast(r.upToDate ? 'Uygulama güncel.' : r.staged ?
+      'v'+r.version+' hazır. Boştayken veya kapanışta kurulacak.' : r.message || 'Kontrol tamamlandı.');
+  } catch(err) { showToast(err.message,'warn'); }
+  finally { btn.disabled=false; btn.textContent=label; }
+});
 
 document.addEventListener('click', (e) => {
   const navBtn = e.target.closest('.nav-btn[data-view]');

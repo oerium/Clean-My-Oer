@@ -14,7 +14,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  publication-check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.inspect.outputs.build }}
+    steps:
+      - id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            status=$(curl -sS -o release.json -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")
+            if [[ "$status" == 200 ]]; then
+              test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+              jq -e '.draft == false and .prerelease == false' release.json
+              mkdir verify
+              gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --dir verify
+              cd verify
+              test -f SHA256SUMS.txt
+              test "$(find . -name '*Setup*.exe' | wc -l)" = 1
+              test "$(find . -name '*Portable*.exe' | wc -l)" = 1
+              test "$(find . -name '*.dmg' | wc -l)" = 1
+              test "$(find . -name '*.zip' | wc -l)" = 1
+              sha256sum -- * | grep -v '  SHA256SUMS.txt$' | LC_ALL=C sort > ../actual
+              LC_ALL=C sort SHA256SUMS.txt | diff - ../actual
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            test "$status" = 404
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
   test-core:
+    needs: publication-check
+    if: needs.publication-check.outputs.build == 'true'
     name: Güvenlik ve Çekirdek Testleri
     runs-on: ubuntu-latest
     steps:
@@ -25,7 +61,7 @@ jobs:
       - name: Sürüm Tutarlılığı (etiket = version.json = package.json)
         run: node scripts/check-version.mjs
       - name: Otomatik Test Paketini Çalıştır
-        run: node tests/run_all_tests.mjs
+        run: node tests/run_all_tests.mjs && node tests/studio.mjs
 
   build-macos-native:
     name: macOS Native Universal (.dmg + .zip)
@@ -38,7 +74,7 @@ jobs:
         with:
           node-version: '22'
       - name: macOS Testlerini Çalıştır
-        run: node tests/run_all_tests.mjs
+        run: node tests/run_all_tests.mjs && node tests/studio.mjs
       - name: Native macOS Uygulamasını Derle (gömülü Node.js ile)
         run: bash macos/build_macos_app.sh
       - name: macOS Paketlerini Yükle
@@ -75,7 +111,7 @@ jobs:
       - name: Test portable update, modified package and cancellation
         run: node electron/worker.test.cjs
       - name: Windows Testlerini Çalıştır
-        run: node tests/run_all_tests.mjs
+        run: node tests/run_all_tests.mjs && node tests/studio.mjs
       - name: Bağımlılıkları Yükle ve Windows Paketlerini Derle
         shell: pwsh
         run: |
@@ -91,8 +127,8 @@ jobs:
           $base = $packages[0].FullName
           if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
             $base = Join-Path $env:RUNNER_TEMP 'PreviousSetup.exe'
-            Invoke-WebRequest 'https://github.com/oerium/Clean-My-Oer/releases/download/v3.1.1/Clean-My-OER-Setup-3.1.1.exe' -OutFile $base
-            if ((Get-FileHash $base).Hash -ne '2b5d246369333a4f64a2c42ab931695655df2bbc2866b0245c533617fcfc389e') { throw 'Previous installer digest mismatch' }
+            Invoke-WebRequest 'https://github.com/oerium/Clean-My-Oer/releases/download/v3.1.6/Clean-My-OER-Setup-3.1.6.exe' -OutFile $base
+            if ((Get-FileHash $base).Hash -ne 'd69030530922c7fd24cee1476b76a91556ed3786e5b7a5c325527ee016dada37') { throw 'Previous installer digest mismatch' }
           }
           $installed = Start-Process -FilePath $base -ArgumentList '/S' -PassThru -Wait
           if ($installed.ExitCode -ne 0) { throw "Baseline setup failed: $($installed.ExitCode)" }
@@ -100,7 +136,7 @@ jobs:
           if ($targets.Count -ne 1) { throw "Expected one installed OER Temizlik Robotu.exe, found $($targets.Count)" }
           $before = $targets[0].VersionInfo.ProductVersion
           Write-Host "Installed $before -> $version"
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $before -notin @('3.1.1','3.1.1.0')) { throw 'Wrong baseline' }
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $before -notin @('3.1.6','3.1.6.0')) { throw 'Wrong baseline' }
           node electron/worker.test.cjs $packages[0].FullName $version $targets[0].FullName
       - name: Windows Paketlerini Yükle
         uses: actions/upload-artifact@v6

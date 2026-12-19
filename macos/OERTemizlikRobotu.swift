@@ -188,6 +188,7 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         window.OERNative = {
           mode: 'macos-native',
           pickFiles: () => window.webkit.messageHandlers.oerNative.postMessage({ action: 'pickFiles' }),
+          checkUpdate: () => window.webkit.messageHandlers.oerNative.postMessage({ action: "checkUpdate" }),
           pickDirectory: () => window.webkit.messageHandlers.oerNative.postMessage({ action: 'pickDirectory' }),
           openExternal: (url) => window.webkit.messageHandlers.oerNative.postMessage({ action: 'openExternal', url: String(url || '') })
         };
@@ -238,6 +239,9 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             panel.beginSheetModal(for: window ?? NSWindow()) { resp in
                 replyHandler(resp == .OK ? panel.urls.map { $0.path } : [], nil)
             }
+        case "checkUpdate":
+            handleManualUpdateCheck()
+            replyHandler(true, nil)
         case "pickDirectory":
             let panel = NSOpenPanel()
             panel.canChooseFiles = false

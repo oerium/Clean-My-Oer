@@ -13,6 +13,9 @@
  * - Sıkı statik yol çözümleme (path traversal / prefix-bypass engelli).
  */
 
+import {processLoad} from './load.mjs';
+import {studioScan, studioAction} from './studio.mjs';
+import {history} from './history.mjs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -140,6 +143,10 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
         platform: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux',
         arch: process.arch,
       };
+    case 'GET /api/process-load': return processLoad();
+    case 'GET /api/cleanup-history': return history();
+    case 'POST /api/studio/scan': return studioScan(payload);
+    case 'POST /api/studio/action': return studioAction(payload);
     case 'GET /api/stats':
       return platform.getSystemStats();
     case 'GET /api/settings':

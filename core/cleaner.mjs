@@ -6,6 +6,7 @@
  * - Simülasyon (Dry-Run) modu açıksa hiçbir dosya silinmez; önizleme raporu döner.
  */
 
+import {recordCleanup} from './history.mjs';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -250,6 +251,7 @@ export async function cleanPaths(paths = [], options = {}) {
     }
   }
 
+  try { recordCleanup(results); } catch(e) { writeLog('WARN','Geçmiş yazılamadı',{error:e.message}); }
   return results;
 }
 

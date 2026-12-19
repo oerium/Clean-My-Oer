@@ -412,6 +412,7 @@ export async function scanOrphanedLeftovers() {
           name: e.name,
           path: fullPath,
           location: dirInfo.label,
+          modifiedAt: (await fsp.lstat(fullPath)).mtimeMs,
           bytes: m.bytes,
           isDir: e.isDirectory(),
         });
