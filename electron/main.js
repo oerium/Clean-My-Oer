@@ -190,7 +190,7 @@ async function applyStagedUpdate({ relaunch }) {
     recordUpdateAttempt(version);
     await updateWorker.prepare(app.getPath('userData'), {
       ...stagedUpdate, relaunch, canProceed: () => !getBusyState().busy
-    }, 'clean-my-oer|Clean My OER', 'OER Temizlik Robotu.exe', '--updated');
+    }, 'OER Temizlik Robotu.exe', '--updated');
     writeLog('INFO', 'Güncelleme uygulanıyor', { version, relaunch });
     stagedUpdate = null;
     if (updateCheckTimer) clearInterval(updateCheckTimer);

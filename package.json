@@ -1,7 +1,7 @@
 {
   "name": "clean-my-oer",
   "productName": "Clean My OER",
-  "version": "3.1.5",
+  "version": "3.1.6",
   "description": "macOS ve Windows için güvenli sistem temizleme ve Alan Merceği uygulaması.",
   "main": "electron/main.js",
   "type": "module",
@@ -12,6 +12,7 @@
     "test": "node tests/run_all_tests.mjs",
     "check:version": "node scripts/check-version.mjs",
     "build:mac": "bash macos/build_macos_app.sh",
+    "prebuild:win": "node electron/build-updater.cjs",
     "build:win": "electron-builder --win nsis portable --x64 --publish never"
   },
   "devDependencies": {
@@ -24,7 +25,8 @@
     "executableName": "OER Temizlik Robotu",
     "copyright": "Copyright © 2026 OER Studio",
     "directories": { "output": "dist", "buildResources": "assets" },
-    "files": ["electron/**/*", "!electron/worker.test.cjs", "core/**/*", "ui/**/*", "assets/**/*", "version.json", "package.json"],
+    "files": ["electron/**/*", "!electron/worker.test.cjs", "!electron/Updater.*", "!electron/build-updater.cjs", "core/**/*", "ui/**/*", "assets/**/*", "version.json", "package.json"],
+    "extraResources": [{"from": "electron/Updater.exe", "to": "Updater.exe"}],
     "win": {
       "icon": "assets/AppIcon.ico",
       "target": [

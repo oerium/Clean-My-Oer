@@ -88,7 +88,20 @@ jobs:
           $packages = @(Get-ChildItem -Path dist -Filter '*Setup*.exe')
           if ($packages.Count -ne 1) { throw 'Expected one setup executable' }
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          node electron/worker.test.cjs $packages[0].FullName $version
+          $base = $packages[0].FullName
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $base = Join-Path $env:RUNNER_TEMP 'PreviousSetup.exe'
+            Invoke-WebRequest 'https://github.com/oerium/Clean-My-Oer/releases/download/v3.1.1/Clean-My-OER-Setup-3.1.1.exe' -OutFile $base
+            if ((Get-FileHash $base).Hash -ne '2b5d246369333a4f64a2c42ab931695655df2bbc2866b0245c533617fcfc389e') { throw 'Previous installer digest mismatch' }
+          }
+          $installed = Start-Process -FilePath $base -ArgumentList '/S' -PassThru -Wait
+          if ($installed.ExitCode -ne 0) { throw "Baseline setup failed: $($installed.ExitCode)" }
+          $targets = @(Get-ChildItem "$env:LOCALAPPDATA/Programs" -File -Recurse -Filter 'OER Temizlik Robotu.exe')
+          if ($targets.Count -ne 1) { throw "Expected one installed OER Temizlik Robotu.exe, found $($targets.Count)" }
+          $before = $targets[0].VersionInfo.ProductVersion
+          Write-Host "Installed $before -> $version"
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $before -notin @('3.1.1','3.1.1.0')) { throw 'Wrong baseline' }
+          node electron/worker.test.cjs $packages[0].FullName $version $targets[0].FullName
       - name: Windows Paketlerini Yükle
         uses: actions/upload-artifact@v6
         with:

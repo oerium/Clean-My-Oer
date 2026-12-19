@@ -1,10 +1,10 @@
 {
   "name": "Clean My OER",
-  "version": "3.1.5",
-  "build": 315,
+  "version": "3.1.6",
+  "build": 316,
   "releaseDate": "2026-12-19",
   "githubRepo": "oerium/Clean-My-Oer",
   "minMacOS": "14.0",
   "minWindows": "10.0.19041",
-  "notes": "v3.1.5: Güvenilir kök + çelişen ProductVersion reddi (Windows OTA), genişletilmiş yaratıcı/anahtar uzantı kalkanı (.psd/.ai/.fig/.lrcat/.blend/.pem), özel Windows bulut klasörlerinde zorunlu nitelik denetimi ve artırılmış temizlik boyut ölçüm doğruluğu."
+  "notes": "v3.1.6 Windows güncellemesi bağımsız Updater.exe ile kurulur ve doğrulanır."
 }

@@ -9,3 +9,5 @@ Thumbs.db
 *.log
 .env
 .cleanmyokan_publish.json
+
+/electron/Updater.exe
