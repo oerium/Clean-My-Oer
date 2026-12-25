@@ -68,6 +68,7 @@ import {
   scanLargeAndDuplicates,
 } from './scanners.mjs';
 import {
+  getRev6Capabilities,
   listAccessibleVolumes,
   scanSimilarPhotosRev6,
   getPhotoScanProgress,
@@ -321,6 +322,8 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
     case 'POST /api/rev4/trash/restore':
       return restoreTrashItem(payload);
     // Mac25 Rev6 API rotaları
+    case 'GET /api/rev6/capabilities':
+      return getRev6Capabilities(query);
     case 'GET /api/rev6/volumes':
       return listAccessibleVolumes(query);
     case 'POST /api/rev6/photos/scan':

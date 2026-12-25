@@ -75,6 +75,129 @@ export function hammingDistanceHex64(a, b) {
   return dist;
 }
 
+async function runWindowsPhotoDHashBatch(paths) {
+  if (process.platform !== 'win32' || !paths.length) return new Map();
+  const out = new Map();
+  const WIN_DRAWING_EXTS = new Set(['.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff']);
+  const supported = paths.filter((p) => WIN_DRAWING_EXTS.has(path.extname(p).toLowerCase()));
+  if (!supported.length) return out;
+  const CHUNK = 30;
+  const psScript = [
+    'Add-Type -AssemblyName System.Drawing;',
+    '$paths = $env:OER_PHOTO_PATHS | ConvertFrom-Json;',
+    '$res = @();',
+    'foreach ($p in $paths) {',
+    '  try {',
+    '    $img = [System.Drawing.Image]::FromFile($p);',
+    '    $w = $img.Width; $h = $img.Height;',
+    '    $bmp = New-Object System.Drawing.Bitmap(9, 8);',
+    '    $g = [System.Drawing.Graphics]::FromImage($bmp);',
+    '    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear;',
+    '    $g.DrawImage($img, 0, 0, 9, 8);',
+    '    [uint64]$bits = 0;',
+    '    for ($y = 0; $y -lt 8; $y++) {',
+    '      for ($x = 0; $x -lt 8; $x++) {',
+    '        $c1 = $bmp.GetPixel($x, $y); $c2 = $bmp.GetPixel($x + 1, $y);',
+    '        $l1 = 0.299*$c1.R + 0.587*$c1.G + 0.114*$c1.B;',
+    '        $l2 = 0.299*$c2.R + 0.587*$c2.G + 0.114*$c2.B;',
+    '        $bits = ($bits -shl 1) -bor ([uint64]($l1 -gt $l2 ? 1 : 0));',
+    '      }',
+    '    }',
+    '    $g.Dispose(); $bmp.Dispose(); $img.Dispose();',
+    '    $res += [PSCustomObject]@{ path = $p; ok = $true; width = $w; height = $h; dhash = $bits.ToString("x16") };',
+    '  } catch {',
+    '    $res += [PSCustomObject]@{ path = $p; ok = $false };',
+    '  }',
+    '}',
+    'ConvertTo-Json -InputObject $res -Compress',
+  ].join(' ');
+  for (let i = 0; i < supported.length; i += CHUNK) {
+    const slice = supported.slice(i, i + CHUNK);
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psScript],
+        {
+          timeout: 60000,
+          maxBuffer: 16 * 1024 * 1024,
+          env: { ...process.env, OER_PHOTO_PATHS: JSON.stringify(slice) },
+        }
+      );
+      const parsed = JSON.parse(stdout || '[]');
+      const arr = Array.isArray(parsed) ? parsed : [parsed];
+      for (const item of arr) {
+        if (item?.path) out.set(item.path, item);
+      }
+    } catch {
+      // Yardımcı hatasında sessizce boş bırak (sahte eşleme yapılmaz)
+    }
+  }
+  return out;
+}
+
+export function getRev6Capabilities(options = {}, adapter = null) {
+  const plat = options?.platform || process.platform;
+  const shell = options?.shell || process.env.OER_SHELL || 'http';
+  const hasNativeHelper = adapter && typeof adapter.hasMediaFingerprint === 'function'
+    ? Boolean(adapter.hasMediaFingerprint())
+    : Boolean(findMediaFingerprintHelper());
+
+  const photoVisual = plat === 'darwin'
+    ? (hasNativeHelper
+      ? { supported: true, engine: 'macos-imageio-dhash', note: null, noteEn: null }
+      : {
+          supported: false,
+          engine: 'unavailable',
+          reason: 'Görsel fotoğraf parmak izi yardımcısı (MediaFingerprint) bu pakette bulunamadı; yanlış/boş sonuç üretmemek için tarama kapalıdır.',
+          reasonEn: 'Visual photo fingerprint helper (MediaFingerprint) is missing in this build; scanning is disabled to avoid empty or misleading results.',
+        })
+    : plat === 'win32'
+      ? {
+          supported: true,
+          engine: 'windows-system-drawing-dhash',
+          note: 'Windows yerleşik System.Drawing (JPEG/PNG/BMP/TIFF) görsel dHash motoru kullanılır; HEIC/WebP için yalnızca birebir dosya eşleşmesi yapılır.',
+          noteEn: 'Uses built-in Windows System.Drawing visual dHash (JPEG/PNG/BMP/TIFF); HEIC/WebP falls back to exact content matching.',
+        }
+      : {
+          supported: false,
+          engine: 'unavailable',
+          reason: 'Görsel fotoğraf benzerlik motoru bu işletim sisteminde desteklenmiyor.',
+          reasonEn: 'Visual photo similarity engine is not supported on this OS.',
+        };
+
+  const videoVisual = (plat === 'darwin' && hasNativeHelper)
+    ? { supported: true, engine: 'macos-avfoundation-dhash', note: null, noteEn: null }
+    : {
+        supported: false,
+        engine: 'unavailable',
+        reason: plat === 'win32'
+          ? 'Benzer Video görsel kare karşılaştırması şu an yalnızca macOS (AVFoundation) üzerinde desteklenir. Windows’ta boş/yanıltıcı sonuç göstermemek için tarama kapalıdır.'
+          : 'Benzer Video görsel kare karşılaştırması için MediaFingerprint (AVFoundation) yardımcısı gereklidir.',
+        reasonEn: plat === 'win32'
+          ? 'Visual video frame similarity currently requires macOS (AVFoundation). Scanning is disabled on Windows to avoid empty or misleading results.'
+          : 'Visual video frame similarity requires the MediaFingerprint (AVFoundation) helper.',
+      };
+
+  const mediaStream = shell === 'electron'
+    ? {
+        supported: false,
+        mode: 'electron-file-restricted',
+        reason: 'Electron (file://) güvenlik kipinde dahili HTTP video akışı kapalıdır; videoları Dosya Yöneticisinde açarak inceleyebilirsiniz.',
+        reasonEn: 'Embedded HTTP video streaming is disabled in Electron (file://) security mode; open videos in File Explorer to inspect.',
+      }
+    : { supported: true, mode: 'local-http-verified-id', reason: null, reasonEn: null };
+
+  return {
+    platform: plat,
+    shell,
+    photoVisual,
+    videoVisual,
+    mediaStream,
+    heavyAppsSupported: plat === 'darwin' || plat === 'win32',
+    volumesSupported: plat === 'darwin' || plat === 'win32',
+  };
+}
+
 async function runMediaFingerprintBatch(modeFlag, paths) {
   const helper = findMediaFingerprintHelper();
   if (!helper || !paths.length) return new Map();
@@ -154,7 +277,9 @@ export async function listAccessibleVolumes(options = {}, adapter = null) {
     });
   }
 
-  if (process.platform === 'darwin' && fs.existsSync('/Volumes')) {
+  const targetPlat = options?.platform || process.platform;
+
+  if (targetPlat === 'darwin' && fs.existsSync('/Volumes')) {
     try {
       const entries = await fsp.readdir('/Volumes', { withFileTypes: true });
       for (const e of entries) {
@@ -182,12 +307,43 @@ export async function listAccessibleVolumes(options = {}, adapter = null) {
     } catch {
       // /Volumes okunamazsa sessiz geç
     }
+  } else if (targetPlat === 'win32') {
+    const seenPaths = new Set(volumes.map((v) => v.path.toLowerCase()));
+    const sysDrive = (process.env.SystemDrive || 'C:').replace(/\\+$/, '').toLowerCase();
+    try {
+      const driveData = adapter && typeof adapter.listDrivesAndCloud === 'function'
+        ? await adapter.listDrivesAndCloud()
+        : (typeof platform.listDrivesAndCloud === 'function' ? await platform.listDrivesAndCloud() : null);
+      const drives = Array.isArray(driveData?.drives) ? driveData.drives : [];
+      for (const d of drives) {
+        const rawMount = d.mount || d.path || '';
+        if (!rawMount) continue;
+        const normMount = /^[A-Za-z]:$/.test(rawMount) ? `${rawMount}\\` : rawMount;
+        const key = normMount.toLowerCase();
+        if (seenPaths.has(key)) continue;
+        seenPaths.add(key);
+        const driveRoot = normMount.replace(/\\+$/, '').toLowerCase();
+        const isExternal = Boolean(d.isRemovable || d.external || (driveRoot && driveRoot !== sysDrive));
+        volumes.push({
+          id: `win_${driveRoot.replace(/[^a-z0-9]/gi, '') || volumes.length}`,
+          name: d.name ? `${d.name} (${normMount.replace(/\\+$/, '')})` : normMount,
+          path: normMount,
+          dev: null,
+          external: isExternal,
+          totalBytes: d.totalBytes ?? null,
+          freeBytes: d.freeBytes ?? null,
+        });
+      }
+    } catch {
+      // Sürücü listesi okunamazsa mevcut kullanıcı klasörü korunur
+    }
   }
 
   const known = Array.isArray(options?.knownPaths) ? new Set(options.knownPaths) : lastKnownVolumePaths;
   const newlyMounted = known ? volumes.filter((v) => v.external && !known.has(v.path)) : [];
   lastKnownVolumePaths = new Set(volumes.map((v) => v.path));
-  return { volumes, newlyMounted };
+  const capabilities = getRev6Capabilities(options, adapter);
+  return { volumes, newlyMounted, capabilities };
 }
 
 /* ======================== YARDIMCI: BULUT KONTROLÜ & KISMİ/TAM HASH ======================== */
@@ -424,10 +580,12 @@ export async function scanSimilarPhotosRev6(options = {}, adapter = null) {
     await walk(r);
   }
 
-  // Gerçek ImageIO/CoreGraphics 64-bit dHash piksel parmak izi çıkarma (isimle yanlış eşleme YOK!)
+  // Gerçek görsel 64-bit dHash piksel parmak izi çıkarma (macOS ImageIO veya Windows System.Drawing; isimle yanlış eşleme YOK!)
   const fpMap = adapter && typeof adapter.computePhotoFingerprint === 'function'
     ? null
-    : await runMediaFingerprintBatch('--photo', photos.map((p) => p.path));
+    : (process.platform === 'win32'
+      ? await runWindowsPhotoDHashBatch(photos.map((p) => p.path))
+      : await runMediaFingerprintBatch('--photo', photos.map((p) => p.path)));
 
   for (const p of photos) {
     if (fpMap && fpMap.has(p.path)) {
@@ -632,6 +790,26 @@ export async function scanSimilarVideos(options = {}, adapter = null) {
 
   for (const r of roots) await walk(r);
 
+  // Desteklenmeyen platformda / yardımcı yoksa boş başarılı sonuç dönme — açıkça unsupported bildir!
+  const caps = getRev6Capabilities(options, adapter);
+  if ((!adapter || typeof adapter.computeFrameHash !== 'function') && !caps.videoVisual.supported) {
+    return {
+      ok: false,
+      supported: false,
+      unsupported: true,
+      reason: caps.videoVisual.reason,
+      reasonEn: caps.videoVisual.reasonEn,
+      roots: [],
+      scannedVideos: 0,
+      groups: [],
+      groupCount: 0,
+      inaccessibleDirs: [],
+      inaccessibleCount: 0,
+      cloudSkipped: [],
+      cloudSkippedCount: 0,
+    };
+  }
+
   // Gerçek AVFoundation 3-kare dHash + teknik bilgi çıkarma (süre/çözünürlükle yanlış eşleme YOK!)
   const videoFpMap = adapter && typeof adapter.computeFrameHash === 'function'
     ? null
@@ -681,7 +859,8 @@ export async function scanSimilarVideos(options = {}, adapter = null) {
         groupId: `vid_${crypto.createHash('md5').update(a.frameHashes.join(':')).digest('hex').slice(0, 8)}`,
         reason: 'Görsel kare benzerliği (AVFoundation 3-kare dHash)',
         items: cluster.map((v) => {
-          const streamId = registerVerifiedMediaStream(v.path);
+          const streamAllowed = caps.mediaStream.supported;
+          const streamId = streamAllowed ? registerVerifiedMediaStream(v.path) : null;
           return {
             path: v.path,
             name: v.name,
@@ -694,7 +873,8 @@ export async function scanSimilarVideos(options = {}, adapter = null) {
             bitrate: v.bitrate,
             probeAvailable: v.probeAvailable,
             frameCount: v.frameHashes.length,
-            streamUrl: `/api/rev6/media/stream?id=${streamId}`,
+            streamUrl: streamId ? `/api/rev6/media/stream?id=${streamId}` : null,
+            streamUnavailableReason: streamAllowed ? null : caps.mediaStream.reason,
           };
         }),
       });
@@ -972,11 +1152,27 @@ export async function runSsdBenchmark(options = {}, adapter = null) {
 
 /* ======================== 7. KURGUYA HAZIRLAN (TEK DÜĞME SALT-OKUNUR ANALİZ) ======================== */
 
-async function listHeavyUserApps(adapter = null) {
+async function listHeavyUserApps(adapter = null, options = {}) {
   if (adapter && typeof adapter.listRunningApps === 'function') {
     return adapter.listRunningApps();
   }
-  if (process.platform !== 'darwin') return [];
+  const targetPlat = options?.platform || process.platform;
+  if (targetPlat === 'win32') {
+    try {
+      const psCmd = 'Get-Process | Group-Object ProcessName | ForEach-Object { [PSCustomObject]@{ name = $_.Name; memBytes = ($_.Group | Measure-Object WorkingSet64 -Sum).Sum } } | Where-Object { $_.memBytes -ge 157286400 } | Sort-Object memBytes -Descending | Select-Object -First 12 | ConvertTo-Json -Compress';
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], { timeout: 6000 });
+      const parsed = JSON.parse(stdout || '[]');
+      const arr = Array.isArray(parsed) ? parsed : [parsed];
+      return arr
+        .filter((x) => x && x.name && Number(x.memBytes) >= 150 * 1024 * 1024)
+        .filter((x) => !/^(System|Idle|Memory Compression|svchost|explorer|dwm|csrss|OER Temizlik Robotu|electron|node)$/i.test(x.name))
+        .map((x) => ({ name: String(x.name), memBytes: Number(x.memBytes) }))
+        .slice(0, 8);
+    } catch {
+      return [];
+    }
+  }
+  if (targetPlat !== 'darwin') return [];
   try {
     const { stdout } = await execFileAsync('/bin/ps', ['-axo', 'rss=,comm='], { timeout: 4000 });
     const map = new Map();
@@ -1003,7 +1199,7 @@ export async function prepareForEditing(options = {}, adapter = null) {
     getRamStatus(adapter),
     scanAdobeCacheAge({}, adapter),
     getRenderLockStatus(adapter),
-    listHeavyUserApps(adapter),
+    listHeavyUserApps(adapter, options),
     mapKurguDisks({
       sourcePath: options?.sourcePath || os.homedir(),
       cachePath: options?.cachePath || os.homedir(),

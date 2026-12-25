@@ -72,13 +72,23 @@ export async function loadPhotosAndVideosRev6View(root, ctx) {
     let volData = await api('GET /api/rev6/volumes');
     let volumes = volData.volumes || [];
     let newlyMounted = volData.newlyMounted || [];
+    let capabilities = volData.capabilities || {};
     let activeTab = 'photos';
     let photoResult = null;
     let videoResult = null;
     let scanning = false;
     let currentJobId = null;
 
+    const getTabCap = () => (activeTab === 'photos'
+      ? (capabilities.photoVisual || { supported: true })
+      : (capabilities.videoVisual || { supported: true }));
+
     const render = () => {
+      const tabCap = getTabCap();
+      const tabUnsupported = tabCap && tabCap.supported === false;
+      const capNotice = tabUnsupported
+        ? (en ? (tabCap.reasonEn || tabCap.reason) : (tabCap.reason || tabCap.reasonEn))
+        : (tabCap?.note ? (en ? (tabCap.noteEn || tabCap.note) : tabCap.note) : '');
       root.innerHTML = `
         <div class="card rev4-header-card">
           <div>
@@ -124,12 +134,13 @@ export async function loadPhotosAndVideosRev6View(root, ctx) {
             `).join('')}
           </div>
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;">
-            <button class="btn btn-primary" id="r6-run-scan" ${scanning ? 'disabled' : ''}>
+            <button class="btn btn-primary" id="r6-run-scan" ${(scanning || tabUnsupported) ? 'disabled' : ''}>
               ${activeTab === 'photos' ? txt(en, 'Seçili Disklerde Fotoğrafları Tara', 'Scan Photos on Selected Disks') : txt(en, 'Seçili Disklerde Benzer Videoları Tara', 'Scan Similar Videos on Selected Disks')}
             </button>
             ${scanning && activeTab === 'photos' ? `<button class="btn btn-danger" id="r6-cancel-scan">${txt(en, 'Taramayı İptal Et', 'Cancel Scan')}</button>` : ''}
             <span id="r6-scan-progress" style="font-size:12.5px;color:var(--muted);"></span>
           </div>
+          ${capNotice ? `<div class="${tabUnsupported ? 'ssd-warning-banner' : 'rev4-note-box'}" id="r6-cap-notice" style="margin-top:10px;">${esc(capNotice)}</div>` : ''}
         </div>
 
         <div id="r6-media-results">
@@ -254,7 +265,11 @@ export async function loadPhotosAndVideosRev6View(root, ctx) {
 
     const renderVideoResults = () => {
       if (!videoResult) return `<div class="rev4-note-box">${txt(en, 'Benzer Video Bulucu: kare/örnek karşılaştırma, yan yana oynatma, teknik bilgi (süre/çözünürlük/codec/fps) ve Finder’da Göster. Otomatik silme yok.', 'Similar Video Finder: frame/sample comparison, side-by-side playback, technical specs, and Show in Finder. No auto-delete.')}</div>`;
+      if (videoResult.unsupported || videoResult.supported === false) {
+        return `<div class="ssd-warning-banner">${esc(en ? (videoResult.reasonEn || videoResult.reason) : (videoResult.reason || videoResult.reasonEn))}</div>`;
+      }
       const groups = videoResult.groups || [];
+      const isFileOrigin = typeof window !== 'undefined' && window.location?.protocol === 'file:';
       return `
         <div class="rev4-note-box" style="margin-bottom:12px;">${videoResult.scannedVideos} ${txt(en, 'video tarandı', 'videos scanned')} · <strong>${groups.length}</strong> ${txt(en, 'benzer grup', 'similar groups')}</div>
         ${groups.length === 0 ? `<div class="card" style="text-align:center;color:var(--muted);">${txt(en, 'Benzer video grubu bulunamadı.', 'No similar video groups found.')}</div>` : groups.slice(0, 20).map((g) => `
@@ -263,7 +278,9 @@ export async function loadPhotosAndVideosRev6View(root, ctx) {
             <div class="rev6-video-compare">
               ${g.items.slice(0, 2).map((v) => `
                 <div class="rev6-video-card">
-                  <video controls preload="metadata" src="${esc(v.streamUrl || '')}" style="width:100%;border-radius:10px;background:#000;max-height:200px;"></video>
+                  ${(v.streamUrl && !isFileOrigin)
+                    ? `<video controls preload="metadata" src="${esc(v.streamUrl)}" style="width:100%;border-radius:10px;background:#000;max-height:200px;"></video>`
+                    : `<div class="rev4-note-box" style="min-height:92px;display:flex;align-items:center;justify-content:center;text-align:center;">${esc(v.streamUnavailableReason || txt(en, 'Electron yerel dosya güvenlik kipinde dahili HTTP video akışı kapalıdır; videoyu Dosya Yöneticisinde açabilirsiniz.', 'Embedded HTTP video streaming is disabled in Electron local-file security mode; open the video in File Explorer.'))}</div>`}
                   <div class="item-name" style="margin-top:8px;">${esc(v.name)}</div>
                   <div class="item-path" title="${esc(v.path)}">${esc(v.path)}</div>
                   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">

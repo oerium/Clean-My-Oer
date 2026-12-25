@@ -542,6 +542,22 @@ console.log('\n=== 5. v3.1 VERİ KAYBI, GÜNCELLEYİCİ & EŞLEŞME REGRESYON TE
     }
   });
 
+  await runTest('Windows uyumu: Rev6 disk listesi, yetenek bildirimi, desteklenmeyen video reddi ve Electron akış sınırlaması', async () => {
+    const { getRev6Capabilities, listAccessibleVolumes, scanSimilarVideos } = await import('../core/rev6.mjs');
+    const winCaps = getRev6Capabilities({ platform: 'win32', shell: 'electron' }, { hasMediaFingerprint: () => false });
+    assert.equal(winCaps.photoVisual.supported, true);
+    assert.equal(winCaps.videoVisual.supported, false);
+    assert.equal(winCaps.mediaStream.supported, false);
+    assert.equal(winCaps.heavyAppsSupported, true);
+    const winVols = await listAccessibleVolumes({ platform: 'win32', knownPaths: [] }, {
+      listDrivesAndCloud: async () => ({ drives: [{ name: 'Data', mount: 'D:\\', isRemovable: true, totalBytes: 1e12, freeBytes: 5e11 }] }),
+    });
+    assert.equal(winVols.volumes.some((v) => v.path === 'D:\\' && v.external), true);
+    const unsupportedVid = await scanSimilarVideos({ platform: 'win32', roots: [regDir] }, { hasMediaFingerprint: () => false });
+    assert.equal(unsupportedVid.ok, false);
+    assert.equal(unsupportedVid.unsupported, true);
+  });
+
   if (prevCfg === undefined) delete process.env.OER_CONFIG_DIR; else process.env.OER_CONFIG_DIR = prevCfg;
   await fsp.rm(regDir, { recursive: true, force: true });
 }

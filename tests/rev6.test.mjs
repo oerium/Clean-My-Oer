@@ -343,3 +343,59 @@ test('8. Yerel Asistan & Eski Render Adayları: proje/medya/proxy koruması ve g
   assert.equal(resolveEffectiveSurfaceMode({ surfaceMode: 'light', themePreset: 'obsidian-emerald' }), 'light');
   assert.equal(resolveEffectiveSurfaceMode({ surfaceMode: 'dark', themePreset: 'nordic-frost' }), 'dark');
 });
+
+// 9. Windows Uyumu: yerel disk listeleme, yoğun uygulamalar, yetenek bildirimi, desteklenmeyen video reddi ve Electron medya akışı sınırlaması
+test('9. Windows uyumu: yerel diskler, yetenek bildirimi, desteklenmeyen video taraması reddi ve Electron akış sınırlaması', async () => {
+  const { getRev6Capabilities } = await import('../core/rev6.mjs');
+
+  // 9a. Windows disk listeleme (C:\ sistem + D:\ harici SSD)
+  const winVols = await listAccessibleVolumes({ platform: 'win32', knownPaths: [] }, {
+    listDrivesAndCloud: async () => ({
+      drives: [
+        { name: 'Windows', mount: 'C:\\', isRemovable: false, totalBytes: 500e9, freeBytes: 120e9 },
+        { name: 'Kurgu SSD', mount: 'D:\\', isRemovable: true, totalBytes: 2000e9, freeBytes: 850e9 },
+      ],
+    }),
+  });
+  assert.equal(winVols.volumes.some((v) => v.path === 'C:\\'), true, 'Windows C:\\ diski listelenmeli');
+  assert.equal(winVols.volumes.some((v) => v.path === 'D:\\' && v.external === true), true, 'Windows harici D:\\ SSD listelenmeli');
+  assert.equal(winVols.capabilities.platform, 'win32');
+
+  // 9b. Windows yetenek bildirimi: Fotoğraf System.Drawing dHash destekli, Video görsel desteklenmiyor, Electron akış kapalı
+  const winCaps = getRev6Capabilities({ platform: 'win32', shell: 'electron' }, { hasMediaFingerprint: () => false });
+  assert.equal(winCaps.photoVisual.supported, true);
+  assert.equal(winCaps.photoVisual.engine, 'windows-system-drawing-dhash');
+  assert.equal(winCaps.videoVisual.supported, false);
+  assert.ok(winCaps.videoVisual.reason.length > 20, 'Desteklenmeyen video özelliği kullanıcıya açıkça açıklanmalı');
+  assert.equal(winCaps.mediaStream.supported, false);
+  assert.equal(winCaps.mediaStream.mode, 'electron-file-restricted');
+  assert.equal(winCaps.heavyAppsSupported, true);
+
+  // 9c. Windows'ta desteklenmeyen Benzer Video taraması boş başarılı sonuç (ok:true, groups:[]) DEĞİL, açıkça unsupported dönmeli
+  const winVid = await scanSimilarVideos({ platform: 'win32', roots: [TMP] }, { hasMediaFingerprint: () => false });
+  assert.equal(winVid.ok, false);
+  assert.equal(winVid.supported, false);
+  assert.equal(winVid.unsupported, true);
+  assert.equal(winVid.scannedVideos, 0);
+
+  // 9d. Electron kabuğunda video streamUrl üretilmez ve dosya yolu erişimi genişletilmez
+  const eDir = path.join(TMP, 'electron_vid');
+  await fsp.mkdir(eDir, { recursive: true });
+  const ev1 = path.join(eDir, 'a.mp4');
+  const ev2 = path.join(eDir, 'b.mp4');
+  await fsp.writeFile(ev1, Buffer.alloc(1024, 1));
+  await fsp.writeFile(ev2, Buffer.alloc(1024, 1));
+  const electronVid = await scanSimilarVideos({ shell: 'electron', roots: [eDir] }, {
+    computeFrameHash: async () => 'same_frame_hash',
+  });
+  assert.equal(electronVid.groups.length, 1);
+  assert.equal(electronVid.groups[0].items[0].streamUrl, null, 'Electron kipinde kırık HTTP streamUrl verilmemeli');
+  assert.ok(electronVid.groups[0].items[0].streamUnavailableReason, 'Electron akış sınırlaması açıkça belirtilmeli');
+
+  // 9e. /api/rev6/capabilities rotası çalışır ve UI'da desteklenmeyen işlem düğmesi kapatılır
+  const apiCaps = await dispatchApi('GET /api/rev6/capabilities', {}, { platform: 'win32', shell: 'electron' });
+  assert.equal(apiCaps.videoVisual.supported, false);
+  const uiSrc = fs.readFileSync(path.resolve('ui/rev6.js'), 'utf8');
+  assert.equal(uiSrc.includes('tabUnsupported'), true, 'UI tarama öncesi desteklenmeyen sekmeyi kapatmalı');
+  assert.equal(uiSrc.includes('r6-cap-notice'), true, 'UI tarama öncesi açık yetenek bildirimi göstermeli');
+});
