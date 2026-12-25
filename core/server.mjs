@@ -78,6 +78,7 @@ import {
   prepareForEditing,
   scanOldRenderCandidates,
   getAssistantInsights,
+  resolveVerifiedMediaStream,
 } from './rev6.mjs';
 import { cleanPaths, cleanAdobeCaches, cleanDuplicateSelection, checkGitHubUpdate, installGitHubUpdate } from './cleaner.mjs';
 import { safeMovePath } from './file-ops.mjs';
@@ -333,7 +334,11 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
     case 'POST /api/rev6/cross-disk-duplicates':
       return scanCrossDiskDuplicates(payload);
     case 'POST /api/rev6/ssd/benchmark':
-      return runSsdBenchmark(payload);
+      return runSsdBenchmark({
+        targetDir: payload?.targetDir,
+        sizeMb: payload?.sizeMb,
+        confirmed: payload?.confirmed === true,
+      });
     case 'POST /api/rev6/kurgu/prepare':
       return prepareForEditing(payload);
     case 'GET /api/rev6/assistant/insights':
@@ -358,6 +363,52 @@ export function createRequestHandler({ token, getPort }) {
       const urlObj = new URL(req.url || '/', `http://127.0.0.1:${activePort}`);
       const pathname = urlObj.pathname;
       const query = Object.fromEntries(urlObj.searchParams.entries());
+
+      if (pathname === '/api/rev6/media/stream' && req.method === 'GET') {
+        const mediaPath = resolveVerifiedMediaStream(query.id);
+        if (!mediaPath) {
+          sendJson(res, 404, { error: 'Doğrulanmış medya önizlemesi bulunamadı' });
+          return;
+        }
+        const st = fs.statSync(mediaPath);
+        const ext = path.extname(mediaPath).toLowerCase();
+        const mime = ext === '.mov' ? 'video/quicktime' : ext === '.webm' ? 'video/webm' : ext === '.mkv' ? 'video/x-matroska' : 'video/mp4';
+        const range = req.headers.range;
+        if (range) {
+          const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+          if (!m) {
+            res.writeHead(416, { 'Content-Range': `bytes */${st.size}` });
+            res.end();
+            return;
+          }
+          const start = Number(m[1]);
+          const end = m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
+          if (start > end || start >= st.size) {
+            res.writeHead(416, { 'Content-Range': `bytes */${st.size}` });
+            res.end();
+            return;
+          }
+          res.writeHead(206, {
+            'Content-Range': `bytes ${start}-${end}/${st.size}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': end - start + 1,
+            'Content-Type': mime,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          fs.createReadStream(mediaPath, { start, end }).pipe(res);
+          return;
+        }
+        res.writeHead(200, {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': st.size,
+          'Content-Type': mime,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        fs.createReadStream(mediaPath).pipe(res);
+        return;
+      }
 
       if (pathname.startsWith('/api/')) {
         // F-09: API anahtarı yalnızca başlıktan kabul edilir (URL/log/Referer sızıntısı yok)

@@ -5,6 +5,12 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { EventEmitter } from 'node:events';
+
+const execFileAsync = promisify(execFile);
+
 const TMP = await fsp.mkdtemp(path.join(os.tmpdir(), 'clean-rev6-'));
 process.env.OER_CONFIG_DIR = path.join(TMP, 'cfg');
 process.env.OER_LOG_DIR = path.join(TMP, 'logs');
@@ -20,9 +26,12 @@ const {
   prepareForEditing,
   scanOldRenderCandidates,
   getAssistantInsights,
+  findMediaFingerprintHelper,
+  resolveVerifiedMediaStream,
 } = await import('../core/rev6.mjs');
 const { saveSettings, loadSettings } = await import('../core/settings.mjs');
-const { dispatchApi } = await import('../core/server.mjs');
+const { dispatchApi, createRequestHandler } = await import('../core/server.mjs');
+const { resolveEffectiveSurfaceMode } = await import('../ui/themes.js');
 
 // 1. Benzer Fotoğraflar: 120 sınırının kalkması, alt dizinler, yeni SSD algılama, bulut koruması, erişilemeyen raporlama, iptal
 test('1. Benzer Fotoğraflar: >120 dosya + alt dizinler + bulut atlama + yeni SSD algılama + iptal', async () => {
@@ -85,27 +94,104 @@ test('2 & 3. Sistem teması (surfaceMode: system) kalıcı kaydedilir ve UI/CSS 
   assert.equal(themesJs.includes('bindSystemThemeWatcher'), true);
 });
 
-// 4. Benzer Video Bulucu (kare/örnek karşılaştırma + teknik bilgi)
-test('4. Benzer Video Bulucu: kare parmak izi + teknik bilgi eşleşmesi ve otomatik silme kapalı', async () => {
-  const vDir = path.join(TMP, 'videos');
-  await fsp.mkdir(vDir, { recursive: true });
-  const v1 = path.join(vDir, 'clip_A.mp4');
-  const v2 = path.join(vDir, 'clip_A_reencode.mp4');
-  const v3 = path.join(vDir, 'different.mov');
-  await fsp.writeFile(v1, Buffer.alloc(2048, 0x11));
-  await fsp.writeFile(v2, Buffer.alloc(1800, 0x22));
-  await fsp.writeFile(v3, Buffer.alloc(3000, 0x33));
+// 4. Benzer Video Bulucu: ADAPTERSIZ gerçek AVFoundation kare karşılaştırma (aynı süre/çözünürlük farklı sahne EŞLEŞMEZ, yeniden kodlanan aynı sahne EŞLEŞİR!)
+test('4. Benzer Video Bulucu (adaptersız gerçek AVFoundation): aynı süre/çözünürlük farklı görüntü eşleşmez, yeniden kodlanan aynı içerik eşleşir', async () => {
+  const helper = findMediaFingerprintHelper();
+  assert.ok(helper, 'bin/MediaFingerprint ikilisi mevcut ve çalıştırılabilir olmalı');
 
-  const res = await scanSimilarVideos({ roots: [vDir] }, {
-    computeFrameHash: async (p) => (p.includes('clip_A') ? 'frame_hash_abc' : 'frame_hash_xyz'),
-    probeVideo: async () => ({ probeAvailable: true, durationSec: 12.5, width: 1920, height: 1080, codec: 'h264', fps: 30, bitrate: 8000000 }),
-  });
+  const vDir = path.join(TMP, 'videos_real');
+  await fsp.mkdir(vDir, { recursive: true });
+  const barsHigh = path.join(vDir, 'scene_bars_high.avi');
+  const barsLow = path.join(vDir, 'reencoded_different_name.avi');
+  const checkerSameSpec = path.join(vDir, 'scene_bars_fake_same_spec.avi');
+
+  // Aynı süre (2.0s) ve aynı çözünürlük (160x120) ama:
+  // barsHigh + barsLow = aynı görsel içerik (farklı sıkıştırma kalitesi %95 vs %35 -> farklı dosya boyutu/byte)
+  // checkerSameSpec = tamamen farklı görsel içerik (aynı 2.0s, aynı 160x120, benzer ad!)
+  await execFileAsync(helper, ['--gen-test-video', barsHigh, 'bars', '95']);
+  await execFileAsync(helper, ['--gen-test-video', barsLow, 'bars', '35']);
+  await execFileAsync(helper, ['--gen-test-video', checkerSameSpec, 'checker', '95']);
+
+  // ADAPTERSIZ gerçek çağrı!
+  const res = await scanSimilarVideos({ roots: [vDir] });
   assert.equal(res.ok, true);
   assert.equal(res.scannedVideos, 3);
-  assert.equal(res.groupCount, 1);
-  assert.equal(res.groups[0].items.length, 2);
-  assert.equal(res.groups[0].items[0].codec, 'h264');
+  assert.equal(res.groupCount, 1, 'Yalnızca yeniden kodlanan aynı içerik (barsHigh + barsLow) eşleşmeli');
+  const matchedNames = res.groups[0].items.map((x) => x.name).sort();
+  assert.deepEqual(matchedNames, ['reencoded_different_name.avi', 'scene_bars_high.avi']);
+  assert.equal(matchedNames.includes('scene_bars_fake_same_spec.avi'), false, 'Aynı süre/çözünürlük farklı görüntü ASLA eşleşmemeli');
+  assert.equal(res.groups[0].items[0].width, 160);
+  assert.equal(res.groups[0].items[0].height, 120);
+  assert.match(res.groups[0].items[0].streamUrl, /^\/api\/rev6\/media\/stream\?id=[a-f0-9]{64}$/);
   assert.equal(res.autoDeleteDisabled, true);
+
+  // HTTP Range (206 Partial Content) video akışı testi (WKWebView uyumu, file:// yok)
+  const streamId = res.groups[0].items[0].streamUrl.split('id=')[1];
+  assert.equal(Boolean(resolveVerifiedMediaStream(streamId)), true);
+  const handler = createRequestHandler({ token: 'test-token', getPort: () => 48999 });
+  const mockReq = Object.assign(new EventEmitter(), {
+    method: 'GET',
+    url: `/api/rev6/media/stream?id=${streamId}`,
+    headers: { host: '127.0.0.1:48999', range: 'bytes=0-63' },
+  });
+  let statusCode = 0;
+  let respHeaders = {};
+  const chunks = [];
+  await new Promise((resolve) => {
+    const mockRes = Object.assign(new EventEmitter(), {
+      writeHead(code, hdrs) { statusCode = code; respHeaders = hdrs || {}; },
+      write(c) { chunks.push(Buffer.from(c)); return true; },
+      end(c) { if (c) chunks.push(Buffer.from(c)); resolve(); },
+    });
+    handler(mockReq, mockRes);
+  });
+  assert.equal(statusCode, 206);
+  assert.equal(respHeaders['Accept-Ranges'], 'bytes');
+  assert.equal(Buffer.concat(chunks).length, 64);
+});
+
+// 4b. Adaptersız Gerçek ImageIO Fotoğraf dHash Testi (isimle yanlış eşleme yok, yeniden boyutlandırılmış aynı desen eşleşir)
+test('4b. Benzer Fotoğraflar (adaptersız gerçek ImageIO dHash): aynı isimli farklı desen eşleşmez, farklı isimli yeniden boyutlandırılmış aynı desen eşleşir', async () => {
+  const pDir = path.join(TMP, 'photos_real_bmp');
+  await fsp.mkdir(pDir, { recursive: true });
+
+  function makeBmp(w, h, fn) {
+    const rowStride = Math.ceil((w * 3) / 4) * 4;
+    const pixelBytes = rowStride * h;
+    const buf = Buffer.alloc(54 + pixelBytes);
+    buf.write('BM', 0);
+    buf.writeUInt32LE(54 + pixelBytes, 2);
+    buf.writeUInt32LE(54, 10);
+    buf.writeUInt32LE(40, 14);
+    buf.writeInt32LE(w, 18);
+    buf.writeInt32LE(h, 22);
+    buf.writeUInt16LE(1, 26);
+    buf.writeUInt16LE(24, 28);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const [r, g, b] = fn(x, y, w, h);
+        const off = 54 + y * rowStride + x * 3;
+        buf[off] = b; buf[off + 1] = g; buf[off + 2] = r;
+      }
+    }
+    return buf;
+  }
+
+  // Aynı yatay parlaklık gradyanı (soldan sağa) — biri 64x64, diğeri 32x32, tamamen farklı adlar
+  const gradFn = (x, y, w) => { const v = Math.floor((x / w) * 255); return [v, v, v]; };
+  // Ters gradyan (sağdan sola) — aynı isim kökü ("sunset_copy.bmp") ama farklı görüntü!
+  const invFn = (x, y, w) => { const v = 255 - Math.floor((x / w) * 255); return [v, v, v]; };
+
+  await fsp.writeFile(path.join(pDir, 'sunset.bmp'), makeBmp(64, 64, gradFn));
+  await fsp.writeFile(path.join(pDir, 'totally_other_name.bmp'), makeBmp(32, 32, gradFn));
+  await fsp.writeFile(path.join(pDir, 'sunset_copy.bmp'), makeBmp(64, 64, invFn));
+
+  const res = await scanSimilarPhotosRev6({ roots: [pDir], allowZeroBlockSynthetic: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.groupCount, 1, 'Yalnızca görsel pikselleri aynı olan (sunset + totally_other_name) eşleşmeli');
+  const names = res.groups[0].items.map((x) => x.name).sort();
+  assert.deepEqual(names, ['sunset.bmp', 'totally_other_name.bmp']);
+  assert.equal(names.includes('sunset_copy.bmp'), false, 'Aynı isim köklü farklı görüntü ASLA eşleşmemeli');
 });
 
 // 5. Diskler Arası Birebir Kopyalar (3 aşamalı + en az 1 kopya koruma)
@@ -139,23 +225,28 @@ test('6. SSD Hız Testi: açık onay, izole koruma, boş alan koruması ve geçi
   assert.equal(noConf.ok, false);
   assert.equal(noConf.requiresConfirmation, true);
 
-  // İzole kipte gerçek disk reddi
-  const isoBlocked = await runSsdBenchmark({ targetDir: benchDir, sizeMb: 1, confirmed: true });
-  assert.equal(isoBlocked.ok, false);
-  assert.equal(isoBlocked.isolated, true);
+  // İzole kipte istemciden gelen allowSyntheticDir bayrağı ASLA korumayı aşamaz!
+  const clientBypassAttempt = await dispatchApi('POST /api/rev6/ssd/benchmark', {
+    targetDir: benchDir,
+    sizeMb: 1,
+    confirmed: true,
+    allowSyntheticDir: true,
+  });
+  assert.equal(clientBypassAttempt.ok, false);
+  assert.equal(clientBypassAttempt.isolated, true);
 
   // Boş alan koruması reddi
   const lowSpace = await runSsdBenchmark(
-    { targetDir: benchDir, sizeMb: 1, confirmed: true, allowSyntheticDir: true },
-    { getFreeBytes: async () => 10 * 1024 * 1024 }
+    { targetDir: benchDir, sizeMb: 1, confirmed: true },
+    { __internalAllowSyntheticTest: true, getFreeBytes: async () => 10 * 1024 * 1024 }
   );
   assert.equal(lowSpace.ok, false);
   assert.equal(lowSpace.insufficientSpace, true);
 
   // Sentetik dizinde 1 MB güvenli test + otomatik kaldırma
   const okBench = await runSsdBenchmark(
-    { targetDir: benchDir, sizeMb: 1, confirmed: true, allowSyntheticDir: true },
-    { getFreeBytes: async () => 10 * 1024 * 1024 * 1024 }
+    { targetDir: benchDir, sizeMb: 1, confirmed: true },
+    { __internalAllowSyntheticTest: true, getFreeBytes: async () => 10 * 1024 * 1024 * 1024 }
   );
   assert.equal(okBench.ok, true);
   assert.equal(okBench.writeMBps > 0, true);
@@ -223,9 +314,14 @@ test('8. Yerel Asistan & Eski Render Adayları: proje/medya/proxy koruması ve g
   assert.equal(insights.noAutoActions, true);
   assert.equal(insights.findings.some((f) => f.id === 'disk_high' && f.actionView === 'spacelens'), true);
 
-  // Rev6 API rotaları duman testi
+  // Rev6 API rotaları duman testi & UI-çekirdek uyumu + tema geçişi
   const apiIns = await dispatchApi('GET /api/rev6/assistant/insights');
   assert.equal(apiIns.ok, true);
   const apiProg = await dispatchApi('GET /api/rev6/photos/progress');
   assert.ok(apiProg && typeof apiProg.status === 'string');
+
+  const uiRev6 = fs.readFileSync(path.resolve('ui/rev6.js'), 'utf8');
+  assert.equal(uiRev6.includes('file://'), false, 'WKWebView uyumsuz file:// video src kalmamalı');
+  assert.equal(resolveEffectiveSurfaceMode({ surfaceMode: 'light', themePreset: 'obsidian-emerald' }), 'light');
+  assert.equal(resolveEffectiveSurfaceMode({ surfaceMode: 'dark', themePreset: 'nordic-frost' }), 'dark');
 });

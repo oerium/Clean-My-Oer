@@ -222,7 +222,7 @@ export async function loadPhotosAndVideosRev6View(root, ctx) {
             <div class="rev6-video-compare">
               ${g.items.slice(0, 2).map((v) => `
                 <div class="rev6-video-card">
-                  <video controls preload="metadata" src="file://${encodeURI(v.path)}" style="width:100%;border-radius:10px;background:#000;max-height:200px;"></video>
+                  <video controls preload="metadata" src="${esc(v.streamUrl || '')}" style="width:100%;border-radius:10px;background:#000;max-height:200px;"></video>
                   <div class="item-name" style="margin-top:8px;">${esc(v.name)}</div>
                   <div class="item-path" title="${esc(v.path)}">${esc(v.path)}</div>
                   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">

@@ -13,6 +13,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { loadSettings } from './settings.mjs';
@@ -20,6 +21,82 @@ import { getRamStatus, scanAdobeCacheAge, mapKurguDisks, getRenderLockStatus } f
 import platform from './platform/index.mjs';
 
 const execFileAsync = promisify(execFile);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Doğrulanmış yerel medya önizleme akış izin listesi (256-bit CSPRNG ID -> mutlak video yolu)
+const verifiedMediaStreams = new Map();
+
+export function registerVerifiedMediaStream(filePath) {
+  const abs = path.resolve(filePath);
+  for (const [id, p] of verifiedMediaStreams.entries()) {
+    if (p === abs) return id;
+  }
+  const id = crypto.randomBytes(32).toString('hex');
+  verifiedMediaStreams.set(id, abs);
+  if (verifiedMediaStreams.size > 500) {
+    const oldest = verifiedMediaStreams.keys().next().value;
+    if (oldest) verifiedMediaStreams.delete(oldest);
+  }
+  return id;
+}
+
+export function resolveVerifiedMediaStream(id) {
+  if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) return null;
+  const abs = verifiedMediaStreams.get(id) || null;
+  if (!abs || !fs.existsSync(abs)) return null;
+  return abs;
+}
+
+export function findMediaFingerprintHelper() {
+  const candidates = [
+    path.resolve(__dirname, '..', 'bin', 'MediaFingerprint'),
+    path.resolve(__dirname, '..', '..', 'bin', 'MediaFingerprint'),
+  ];
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) {
+        fs.accessSync(c, fs.constants.X_OK);
+        return c;
+      }
+    } catch { /* next */ }
+  }
+  return null;
+}
+
+export function hammingDistanceHex64(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== 16 || b.length !== 16) return 64;
+  let x = BigInt('0x' + a) ^ BigInt('0x' + b);
+  let dist = 0;
+  while (x > 0n) {
+    dist += Number(x & 1n);
+    x >>= 1n;
+  }
+  return dist;
+}
+
+async function runMediaFingerprintBatch(modeFlag, paths) {
+  const helper = findMediaFingerprintHelper();
+  if (!helper || !paths.length) return new Map();
+  const out = new Map();
+  const CHUNK = 40;
+  for (let i = 0; i < paths.length; i += CHUNK) {
+    const slice = paths.slice(i, i + CHUNK);
+    try {
+      const { stdout } = await execFileAsync(helper, [modeFlag, ...slice], {
+        timeout: 60000,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      const parsed = JSON.parse(stdout || '[]');
+      for (const item of parsed) {
+        if (item?.path) out.set(item.path, item);
+      }
+    } catch {
+      // Yardımcı hatasında sessizce boş bırak (sahte eşleme yapılmaz)
+    }
+  }
+  return out;
+}
 
 const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp', '.tif', '.tiff', '.bmp']);
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.mkv', '.m4v', '.mxf', '.avi', '.webm', '.mts', '.m2ts']);
@@ -347,59 +424,86 @@ export async function scanSimilarPhotosRev6(options = {}, adapter = null) {
     await walk(r);
   }
 
-  // Gruplama: 1) Birebir görsel parmak izi/örnek eşleşmesi, 2) Aynı normalize ad + farklı boyut/çözünürlük (yeniden boyutlandırılmış/düzenlenmiş benzer aday)
-  const exactMap = new Map();
-  const similarMap = new Map();
+  // Gerçek ImageIO/CoreGraphics 64-bit dHash piksel parmak izi çıkarma (isimle yanlış eşleme YOK!)
+  const fpMap = adapter && typeof adapter.computePhotoFingerprint === 'function'
+    ? null
+    : await runMediaFingerprintBatch('--photo', photos.map((p) => p.path));
 
   for (const p of photos) {
-    const key = p.visualKey || `${p.sampleSig}:${p.bytes}`;
-    if (!exactMap.has(key)) exactMap.set(key, []);
-    exactMap.get(key).push(p);
-
-    if (p.normName.length >= 3) {
-      if (!similarMap.has(p.normName)) similarMap.set(p.normName, []);
-      similarMap.get(p.normName).push(p);
+    if (fpMap && fpMap.has(p.path)) {
+      const fp = fpMap.get(p.path);
+      if (fp?.ok && fp.dhash) {
+        p.dhash = fp.dhash;
+        if (fp.width) p.width = fp.width;
+        if (fp.height) p.height = fp.height;
+      }
     }
   }
 
+  // Gruplama: Yalnızca gerçek görsel piksel dHash benzerliği (Hamming <= 8) veya birebir dosya içeriği (SHA-256).
+  // Dosya adı, boyut veya klasör adıyla ASLA yanlış eşleme yapılmaz!
   const groups = [];
-  const usedInExact = new Set();
+  const visited = new Set();
 
-  for (const [key, list] of exactMap.entries()) {
+  // 1) Birebir aynı dosya içeriği (sampleSig + bytes -> tam SHA-256 doğrulama)
+  const exactCandidates = new Map();
+  for (const p of photos) {
+    const key = `${p.sampleSig}:${p.bytes}`;
+    if (!exactCandidates.has(key)) exactCandidates.set(key, []);
+    exactCandidates.get(key).push(p);
+  }
+  for (const list of exactCandidates.values()) {
     if (list.length < 2) continue;
-    for (const p of list) usedInExact.add(p.path);
-    groups.push({
-      groupId: `ph_exact_${crypto.createHash('md5').update(key).digest('hex').slice(0, 8)}`,
-      matchType: 'exact_or_visual',
-      reason: 'Aynı içerik / görsel parmak izi',
-      items: list.map((p) => ({
-        path: p.path,
-        name: p.name,
-        bytes: p.bytes,
-        width: p.width,
-        height: p.height,
-        mtimeMs: p.mtimeMs,
-      })),
-    });
+    const bySha = new Map();
+    for (const p of list) {
+      try {
+        const sha = await computeFullSha256(p.path);
+        if (!bySha.has(sha)) bySha.set(sha, []);
+        bySha.get(sha).push(p);
+      } catch { /* skip */ }
+    }
+    for (const [sha, same] of bySha.entries()) {
+      if (same.length < 2) continue;
+      for (const p of same) visited.add(p.path);
+      groups.push({
+        groupId: `ph_exact_${sha.slice(0, 8)}`,
+        matchType: 'exact_content',
+        reason: 'Birebir aynı içerik (SHA-256)',
+        items: same.map((p) => ({
+          path: p.path, name: p.name, bytes: p.bytes, width: p.width, height: p.height, mtimeMs: p.mtimeMs, dhash: p.dhash || null,
+        })),
+      });
+    }
   }
 
-  for (const [normName, list] of similarMap.entries()) {
-    if (list.length < 2) continue;
-    const remaining = list.filter((p) => !usedInExact.has(p.path));
-    if (remaining.length < 2) continue;
-    groups.push({
-      groupId: `ph_sim_${crypto.createHash('md5').update(normName).digest('hex').slice(0, 8)}`,
-      matchType: 'similar_variant',
-      reason: 'Benzer ad / yeniden boyutlandırılmış veya düzenlenmiş varyant',
-      items: remaining.map((p) => ({
-        path: p.path,
-        name: p.name,
-        bytes: p.bytes,
-        width: p.width,
-        height: p.height,
-        mtimeMs: p.mtimeMs,
-      })),
-    });
+  // 2) Gerçek görsel piksel dHash benzerliği (yeniden boyutlandırılmış / farklı sıkıştırma aynı kare)
+  const withDhash = photos.filter((p) => !visited.has(p.path) && (p.dhash || p.visualKey));
+  const usedVisual = new Set();
+  for (let i = 0; i < withDhash.length; i++) {
+    const a = withDhash[i];
+    if (usedVisual.has(a.path)) continue;
+    const cluster = [a];
+    for (let j = i + 1; j < withDhash.length; j++) {
+      const b = withDhash[j];
+      if (usedVisual.has(b.path)) continue;
+      const match = a.visualKey && b.visualKey
+        ? a.visualKey === b.visualKey
+        : (a.dhash && b.dhash && hammingDistanceHex64(a.dhash, b.dhash) <= 8);
+      if (match) {
+        cluster.push(b);
+      }
+    }
+    if (cluster.length >= 2) {
+      for (const c of cluster) usedVisual.add(c.path);
+      groups.push({
+        groupId: `ph_vis_${crypto.createHash('md5').update(a.dhash || a.visualKey).digest('hex').slice(0, 8)}`,
+        matchType: 'visual_dhash',
+        reason: 'Görsel piksel benzerliği (ImageIO dHash)',
+        items: cluster.map((p) => ({
+          path: p.path, name: p.name, bytes: p.bytes, width: p.width, height: p.height, mtimeMs: p.mtimeMs, dhash: p.dhash || null,
+        })),
+      });
+    }
   }
 
   state.groupsFound = groups.length;
@@ -528,43 +632,73 @@ export async function scanSimilarVideos(options = {}, adapter = null) {
 
   for (const r of roots) await walk(r);
 
-  const buckets = new Map();
+  // Gerçek AVFoundation 3-kare dHash + teknik bilgi çıkarma (süre/çözünürlükle yanlış eşleme YOK!)
+  const videoFpMap = adapter && typeof adapter.computeFrameHash === 'function'
+    ? null
+    : await runMediaFingerprintBatch('--video', videos.map((v) => v.path));
+
   for (const v of videos) {
-    let key;
-    let reason;
-    if (v.frameHash) {
-      key = `frame:${v.frameHash}`;
-      reason = 'Kare parmak izi eşleşmesi';
-    } else if (v.durationSec != null && v.width != null && v.height != null) {
-      key = `tech:${Math.round(v.durationSec)}s:${v.width}x${v.height}`;
-      reason = 'Aynı süre ve çözünürlük';
-    } else {
-      key = `sig:${v.sampleSig}`;
-      reason = 'Aynı medya başı/ortası/sonu örneği';
+    if (videoFpMap && videoFpMap.has(v.path)) {
+      const fp = videoFpMap.get(v.path);
+      if (fp?.ok && Array.isArray(fp.frameHashes) && fp.frameHashes.length > 0) {
+        v.frameHashes = fp.frameHashes;
+        v.probeAvailable = true;
+        if (fp.durationSec != null) v.durationSec = fp.durationSec;
+        if (fp.width != null) v.width = fp.width;
+        if (fp.height != null) v.height = fp.height;
+        if (fp.codec) v.codec = fp.codec;
+        if (fp.fps != null) v.fps = fp.fps;
+      }
     }
-    if (!buckets.has(key)) buckets.set(key, { reason, items: [] });
-    buckets.get(key).items.push(v);
+    if (!Array.isArray(v.frameHashes)) v.frameHashes = v.frameHash ? [v.frameHash] : [];
+  }
+
+  function videosVisuallyMatch(a, b) {
+    if (a.frameHash && b.frameHash) return a.frameHash === b.frameHash;
+    if (!a.frameHashes.length || !b.frameHashes.length) return false;
+    const pairs = Math.min(a.frameHashes.length, b.frameHashes.length);
+    let totalDist = 0;
+    for (let k = 0; k < pairs; k++) {
+      totalDist += hammingDistanceHex64(a.frameHashes[k], b.frameHashes[k]);
+    }
+    return (totalDist / pairs) <= 10;
   }
 
   const groups = [];
-  for (const [key, b] of buckets.entries()) {
-    if (b.items.length < 2) continue;
-    groups.push({
-      groupId: `vid_${crypto.createHash('md5').update(key).digest('hex').slice(0, 8)}`,
-      reason: b.reason,
-      items: b.items.map((v) => ({
-        path: v.path,
-        name: v.name,
-        bytes: v.bytes,
-        durationSec: v.durationSec,
-        width: v.width,
-        height: v.height,
-        codec: v.codec,
-        fps: v.fps,
-        bitrate: v.bitrate,
-        probeAvailable: v.probeAvailable,
-      })),
-    });
+  const used = new Set();
+  for (let i = 0; i < videos.length; i++) {
+    const a = videos[i];
+    if (used.has(a.path) || !a.frameHashes.length) continue;
+    const cluster = [a];
+    for (let j = i + 1; j < videos.length; j++) {
+      const b = videos[j];
+      if (used.has(b.path) || !b.frameHashes.length) continue;
+      if (videosVisuallyMatch(a, b)) cluster.push(b);
+    }
+    if (cluster.length >= 2) {
+      for (const c of cluster) used.add(c.path);
+      groups.push({
+        groupId: `vid_${crypto.createHash('md5').update(a.frameHashes.join(':')).digest('hex').slice(0, 8)}`,
+        reason: 'Görsel kare benzerliği (AVFoundation 3-kare dHash)',
+        items: cluster.map((v) => {
+          const streamId = registerVerifiedMediaStream(v.path);
+          return {
+            path: v.path,
+            name: v.name,
+            bytes: v.bytes,
+            durationSec: v.durationSec,
+            width: v.width,
+            height: v.height,
+            codec: v.codec,
+            fps: v.fps,
+            bitrate: v.bitrate,
+            probeAvailable: v.probeAvailable,
+            frameCount: v.frameHashes.length,
+            streamUrl: `/api/rev6/media/stream?id=${streamId}`,
+          };
+        }),
+      });
+    }
   }
 
   return {
@@ -735,7 +869,9 @@ export async function runSsdBenchmark(options = {}, adapter = null) {
 
   const settings = loadSettings();
   const isIsolated = process.env.OER_MAC25_ISOLATED === '1';
-  if ((isIsolated || settings.dryRunMode) && !options?.allowSyntheticDir && !adapter) {
+  // Güvenlik: istemciden gelen options.allowSyntheticDir asla izole korumayı aşamaz; yalnızca dahili test adaptörü izin verebilir
+  const internalTestBypass = Boolean(adapter && adapter.__internalAllowSyntheticTest === true);
+  if ((isIsolated || settings.dryRunMode) && !internalTestBypass) {
     return {
       ok: false,
       isolated: isIsolated,

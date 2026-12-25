@@ -28,7 +28,7 @@ CLANG_MODULE_CACHE_PATH="$SWIFT_CACHE_DIR" swiftc -O -D MAC25_ISOLATED -D MAC25_
   "$ROOT_DIR/macos/OERTemizlikRobotu.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/OERTemizlikRobotu"
 
-# 1b. Benzer Fotoğraflar yerel Swift yardımcısını derle
+# 1b. Benzer Fotoğraflar & Video AVFoundation/ImageIO yerel Swift yardımcılarını derle
 if [ -f "$ROOT_DIR/macos/PhotoReview.swift" ]; then
   CLANG_MODULE_CACHE_PATH="$SWIFT_CACHE_DIR" swiftc -O -swift-version 5 \
     -module-cache-path "$SWIFT_CACHE_DIR" \
@@ -37,6 +37,15 @@ if [ -f "$ROOT_DIR/macos/PhotoReview.swift" ]; then
     "$ROOT_DIR/macos/PhotoReview.swift" \
     -o "$APP_BUNDLE/Contents/Resources/bin/PhotoReview"
   chmod 755 "$APP_BUNDLE/Contents/Resources/bin/PhotoReview"
+fi
+if [ -f "$ROOT_DIR/macos/MediaFingerprint.swift" ]; then
+  CLANG_MODULE_CACHE_PATH="$SWIFT_CACHE_DIR" swiftc -O -swift-version 5 \
+    -module-cache-path "$SWIFT_CACHE_DIR" \
+    -target arm64-apple-macos14.0 \
+    -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework ImageIO -framework CoreGraphics -framework Foundation \
+    "$ROOT_DIR/macos/MediaFingerprint.swift" \
+    -o "$APP_BUNDLE/Contents/Resources/bin/MediaFingerprint"
+  chmod 755 "$APP_BUNDLE/Contents/Resources/bin/MediaFingerprint"
 fi
 
 # 2. Çekirdek, arayüz ve ikon dosyalarını kopyala
