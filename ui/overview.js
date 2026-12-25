@@ -32,29 +32,29 @@ export function overview(stats, scan, en, fmt) {
 
   return `<div class="disk-page ${scan ? 'scanned' : ''}">
   <section class="disk-summary">
-    <div class="disk-ring">
+    <button type="button" class="disk-ring disk-ring-btn" data-open-spacelens="true" title="${t('Alan Merceğinde dosya ve klasörleri aç', 'Open files & folders in Space Lens')}" aria-label="${t('Başlangıç diski kullanımı — Alan Merceğini aç', 'Startup disk usage — Open Space Lens')}">
       <svg viewBox="0 0 200 200" aria-hidden="true">
         <defs>
           <linearGradient id="oerRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" stop-color="#c084fc"/>
-            <stop offset="55%" stop-color="#a855f7"/>
-            <stop offset="100%" stop-color="#38bdf8"/>
+            <stop offset="55%" stop-color="#818cf8"/>
+            <stop offset="100%" stop-color="#2dd4bf"/>
           </linearGradient>
         </defs>
         <circle cx="100" cy="100" r="88"/>
         <circle class="arc" cx="100" cy="100" r="88" pathLength="100" stroke-dasharray="${pct} 100" transform="rotate(-90 100 100)"/>
       </svg>
       <div><b>${ok ? pct + '%' : '—'}</b><span>${t('dolu', 'used')}</span></div>
-    </div>
+    </button>
     <div class="volume">
       <h1>${t('Başlangıç diski', 'Startup disk')}</h1>
-      <dl>${[
-        [used, stats?.diskUsed],
-        [free, stats?.diskFree],
-        [total, stats?.diskTotal],
-      ]
-        .map(([label, value]) => '<div><dt>' + label + '</dt><dd>' + size(value) + '</dd></div>')
-        .join('')}</dl>
+      <dl>
+        <div class="disk-metric-clickable" role="button" tabindex="0" data-open-spacelens="true" title="${t('Kullanılan alanı Alan Merceğinde incele', 'Inspect used space in Space Lens')}">
+          <dt>${used}</dt><dd>${size(stats?.diskUsed)} <span class="disk-metric-arrow" aria-hidden="true">›</span></dd>
+        </div>
+        <div><dt>${free}</dt><dd>${size(stats?.diskFree)}</dd></div>
+        <div><dt>${total}</dt><dd>${size(stats?.diskTotal)}</dd></div>
+      </dl>
     </div>
   </section>
   ${

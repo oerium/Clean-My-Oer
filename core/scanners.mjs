@@ -912,6 +912,26 @@ export async function scanSpaceLens(targetDir = null, opts = {}) {
   const limit = opts.limit ?? 50;
   const seenInodes = new Set();
 
+  const homeDir = os.homedir();
+  const isHomeDir = root === homeDir;
+  const isSystemRoot = root === '/' || /^[A-Za-z]:\\?$/.test(root);
+  const scopeLabel = isSystemRoot
+    ? 'Başlangıç Diski (/)'
+    : isHomeDir
+      ? `Kullanıcı Klasörü (${path.basename(homeDir)})`
+      : path.basename(root) || root;
+
+  let volumeTotalBytes = null;
+  let volumeFreeBytes = null;
+  let volumeUsedBytes = null;
+  try {
+    const sfs = await fsp.statfs(root);
+    volumeTotalBytes = Number(sfs.blocks) * Number(sfs.bsize);
+    volumeFreeBytes = Number(sfs.bavail) * Number(sfs.bsize);
+    volumeUsedBytes = Math.max(0, volumeTotalBytes - volumeFreeBytes);
+  } catch { /* ignore */ }
+
+  const inaccessiblePaths = [];
   const entries = [];
   let totalBytes = 0;
   let totalLogicalBytes = 0;
@@ -924,7 +944,15 @@ export async function scanSpaceLens(targetDir = null, opts = {}) {
     for (const e of list) {
       if (e.isSymbolicLink()) continue;
       const fullPath = path.join(root, e.name);
-      const m = await measurePath(fullPath, { maxDepth, maxEntries, seenInodes });
+      let m;
+      try {
+        m = await measurePath(fullPath, { maxDepth, maxEntries, seenInodes });
+      } catch (err) {
+        if (err.code === 'EACCES' || err.code === 'EPERM') {
+          inaccessiblePaths.push(fullPath);
+        }
+        continue;
+      }
       if (m.truncated) anyTruncated = true;
       if (m.bytes === 0 && m.cloudBytes === 0 && !e.isDirectory()) continue;
       if (m.bytes === 0 && m.cloudBytes === 0 && m.fileCount === 0) continue;
@@ -949,6 +977,15 @@ export async function scanSpaceLens(targetDir = null, opts = {}) {
     return {
       path: root,
       parent: path.dirname(root) !== root ? path.dirname(root) : null,
+      scopeLabel,
+      isHomeDir,
+      isSystemRoot,
+      volumeTotalBytes,
+      volumeFreeBytes,
+      volumeUsedBytes,
+      unmeasuredBytes: volumeUsedBytes,
+      inaccessiblePaths: [root],
+      inaccessibleCount: 1,
       totalBytes: 0,
       totalLogicalBytes: 0,
       totalCloudBytes: 0,
@@ -968,10 +1005,20 @@ export async function scanSpaceLens(targetDir = null, opts = {}) {
   }));
   const rest = entries.slice(limit);
   const otherBytes = rest.reduce((acc, x) => acc + x.bytes, 0);
+  const unmeasuredBytes = volumeUsedBytes !== null ? Math.max(0, volumeUsedBytes - totalBytes) : null;
 
   return {
     path: root,
     parent: path.dirname(root) !== root ? path.dirname(root) : null,
+    scopeLabel,
+    isHomeDir,
+    isSystemRoot,
+    volumeTotalBytes,
+    volumeFreeBytes,
+    volumeUsedBytes,
+    unmeasuredBytes,
+    inaccessiblePaths,
+    inaccessibleCount: inaccessiblePaths.length,
     totalBytes,
     totalLogicalBytes,
     totalCloudBytes,

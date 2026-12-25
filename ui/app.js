@@ -23,6 +23,13 @@ import {
   mountStudioRev6Extras,
   mountLocalAssistantPanel,
 } from './rev6.js';
+import {
+  layoutOrganicBubbles,
+  buildBreadcrumbs,
+  folderSvg,
+  fileSvg,
+  otherSvg,
+} from './rev7-bubbles.js';
 import { I18N } from './i18n.js';
 import { TR_EN, TR_EN_PATTERNS } from './i18n-en.js';
 
@@ -343,6 +350,19 @@ async function loadSmartCare(scan=false) {
     if (!root.isConnected) return;
     root.innerHTML = overview(stats,data,en,formatBytes);
     root.querySelector('[data-scan]').onclick = () => loadSmartCare(true);
+    root.querySelectorAll('[data-open-spacelens]').forEach((el) => {
+      const openSL = () => {
+        state.spaceLensViewMode = 'list';
+        switchView('spacelens');
+      };
+      el.addEventListener('click', openSL);
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openSL();
+        }
+      });
+    });
     mountLocalAssistantPanel(root, { api, en, escapeHtml });
   };
   if (scan) {
@@ -1177,46 +1197,13 @@ async function loadSpaceLens(dirPath = null) {
   try {
     const data = await api('GET /api/spacelens', {}, dirPath ? { path: dirPath } : {});
     const entries = data.entries || [];
-    const palette = [
-      ['#7c3aed', '#a855f7'],
-      ['#0284c7', '#38bdf8'],
-      ['#059669', '#34d399'],
-      ['#d97706', '#fbbf24'],
-      ['#db2777', '#f472b6'],
-      ['#4f46e5', '#818cf8'],
-      ['#0d9488', '#2dd4bf'],
-      ['#9333ea', '#c084fc'],
-    ];
-    const solidPalette = ['#a855f7', '#38bdf8', '#34d399', '#fbbf24', '#f472b6', '#818cf8', '#2dd4bf', '#c084fc'];
-
     if (!state.spaceLensViewMode) state.spaceLensViewMode = 'bubble';
-    let selectedEntry = entries[0] || null;
 
-    const inaccessibleCount = Number(data.inaccessibleCount ?? data.skippedDirs ?? (data.inaccessiblePaths || []).length ?? 0);
-    const hasPartial = Boolean(data.truncated || data.partial || entries.some((e) => e.truncated) || inaccessibleCount > 0);
+    const inaccessibleCount = Number(data.inaccessibleCount ?? (data.inaccessiblePaths || []).length ?? 0);
+    const hasPartial = Boolean(data.truncated || entries.some((e) => e.truncated) || inaccessibleCount > 0);
+    const crumbs = buildBreadcrumbs(data.path);
 
-    // Sunburst halka dilimleri (top 8 — Liste Görünümü için)
-    const topSlices = entries.slice(0, 8);
-    const totalTop = topSlices.reduce((a, b) => a + b.bytes, 0) || 1;
-    const rawFracs = topSlices.map((e) => Math.max(0.02, e.bytes / totalTop));
-    const fracSum = rawFracs.reduce((a, b) => a + b, 0) || 1;
-    let angle = -Math.PI / 2;
-    const svgPaths = topSlices.length === 1
-      ? `<circle cx="130" cy="130" r="87" fill="none" stroke="${solidPalette[0]}" stroke-width="50" class="sun-slice" data-path="${escapeHtml(topSlices[0].path)}" data-isdir="${topSlices[0].isDir ? '1' : '0'}"><title>${escapeHtml(topSlices[0].name)} (${formatBytes(topSlices[0].bytes)})</title></circle>`
-      : topSlices.map((e, i) => {
-          const frac = rawFracs[i] / fracSum;
-          const nextAngle = angle + frac * Math.PI * 2;
-          const rOut = 112; const rIn = 62;
-          const cx = 130; const cy = 130;
-          const x1 = cx + rOut * Math.cos(angle); const y1 = cy + rOut * Math.sin(angle);
-          const x2 = cx + rOut * Math.cos(nextAngle); const y2 = cy + rOut * Math.sin(nextAngle);
-          const x3 = cx + rIn * Math.cos(nextAngle); const y3 = cy + rIn * Math.sin(nextAngle);
-          const x4 = cx + rIn * Math.cos(angle); const y4 = cy + rIn * Math.sin(angle);
-          const largeArc = frac > 0.5 ? 1 : 0;
-          const d = `M ${x1} ${y1} A ${rOut} ${rOut} 0 ${largeArc} 1 ${x2} ${y2} L ${x3} ${y3} A ${rIn} ${rIn} 0 ${largeArc} 0 ${x4} ${y4} Z`;
-          angle = nextAngle;
-          return `<path d="${d}" fill="${solidPalette[i % solidPalette.length]}" stroke="var(--bg)" stroke-width="2" class="sun-slice" data-path="${escapeHtml(e.path)}" data-isdir="${e.isDir ? '1' : '0'}"><title>${escapeHtml(e.name)} (${formatBytes(e.bytes)})</title></path>`;
-        }).join('');
+    const closeFileMenu = () => document.getElementById('r7-file-menu')?.remove();
 
     const refreshCollectorButton = () => {
       const btn = root.querySelector('#btn-sl-clean-collector');
@@ -1235,7 +1222,47 @@ async function loadSpaceLens(dirPath = null) {
       return true;
     };
 
-    const renderSpaceLensBody = () => {
+    const openFileActionMenu = (entry, anchorEl) => {
+      closeFileMenu();
+      const menu = document.createElement('div');
+      menu.id = 'r7-file-menu';
+      menu.className = 'r7-file-menu';
+      menu.setAttribute('role', 'menu');
+      const inCol = state.collector.some((x) => x.path === entry.path);
+      menu.innerHTML = `
+        <div style="font-weight:700;font-size:12.5px;padding:2px 4px;word-break:break-word;">${escapeHtml(entry.name)}</div>
+        <div class="item-path" style="font-size:11px;padding:0 4px 4px;">${formatBytes(entry.bytes)} · ${escapeHtml(entry.path)}</div>
+        <button type="button" class="btn btn-sm r5-reveal-btn" data-path="${escapeHtml(entry.path)}">${en ? 'Show in Finder' : 'Finder’da Göster'}</button>
+        ${entry.cloudOnly
+          ? `<span class="pill">${en ? 'Cloud Only' : 'Yalnızca Bulutta'}</span>`
+          : `<button type="button" class="btn btn-sm" id="r7-fm-collect">${inCol ? (en ? '− Remove from Collector' : '− Sepetten Çıkar') : (en ? '+ Add to Collector' : '+ Sepete Ekle')}</button>`}
+      `;
+      document.body.appendChild(menu);
+      const rect = anchorEl.getBoundingClientRect();
+      const left = Math.min(window.innerWidth - 235, Math.max(12, rect.left));
+      const top = Math.min(window.innerHeight - 160, Math.max(12, rect.bottom + 6));
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+
+      bindRevealButtons(menu);
+      menu.querySelector('#r7-fm-collect')?.addEventListener('click', () => {
+        toggleCollectorPath(entry.path, entry.bytes);
+        refreshCollectorButton();
+        closeFileMenu();
+      });
+      setTimeout(() => {
+        const onDocClick = (ev) => {
+          if (!menu.contains(ev.target)) {
+            closeFileMenu();
+            document.removeEventListener('click', onDocClick);
+          }
+        };
+        document.addEventListener('click', onDocClick);
+      }, 0);
+    };
+
+    const renderSpaceLensBody = (otherItemsOverride = null) => {
+      closeFileMenu();
       const mode = state.spaceLensViewMode;
       const bodyEl = root.querySelector('#sl-view-body');
       if (!bodyEl) return;
@@ -1244,136 +1271,92 @@ async function loadSpaceLens(dirPath = null) {
         b.classList.toggle('active', b.dataset.mode === mode);
       });
 
-      if (mode === 'bubble') {
-        const bubbleEntries = entries.slice(0, 18);
-        const maxBytes = Math.max(1, ...bubbleEntries.map((e) => Number(e.bytes || 0)));
-
-        const renderDetailPanel = (entry) => {
-          if (!entry) {
-            return `<div class="sl-bubble-detail"><div style="color:var(--muted);font-size:13px;">${en ? 'Select a bubble to inspect its path and size.' : 'Yolunu ve boyutunu incelemek için bir baloncuğa tıklayın.'}</div></div>`;
-          }
-          const inCol = state.collector.some((x) => x.path === entry.path);
-          return `
-            <div class="sl-bubble-detail" id="sl-bubble-detail">
-              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
-                <div style="min-width:0;">
-                  <div style="font-size:16px;font-weight:700;word-break:break-word;">${entry.isDir ? '📁' : '📄'} ${escapeHtml(entry.name)}</div>
-                  <div style="font-size:12px;color:var(--muted);margin-top:2px;">${entry.isDir ? (en ? 'Folder' : 'Klasör') : (en ? 'File' : 'Dosya')} · ${entry.percent}% ${en ? 'of current view' : 'mevcut görünüm payı'}</div>
-                </div>
-                <strong style="font-size:17px;color:var(--accent);flex-shrink:0;">${formatBytes(entry.bytes)}</strong>
-              </div>
-              <div class="sl-detail-path">${escapeHtml(entry.path)}</div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                ${entry.isDir ? `<button type="button" class="btn btn-sm btn-primary" id="sl-detail-open">${en ? 'Open Folder' : 'İçine Gir'}</button>` : ''}
-                <button type="button" class="btn btn-sm r5-reveal-btn" data-path="${escapeHtml(entry.path)}">${en ? 'Reveal in Finder' : 'Finder’da Göster'}</button>
-                ${entry.cloudOnly
-                  ? `<span class="pill">${en ? 'Cloud Only' : 'Bulutta'}</span>`
-                  : `<button type="button" class="btn btn-sm" id="sl-detail-collect">${inCol ? (en ? '− Remove from Collector' : '− Sepetten Çıkar') : (en ? '+ Add to Collector' : '+ Sepet')}</button>`}
-              </div>
-              <div style="font-size:11.5px;color:var(--muted);">${en ? 'Tip: Click a bubble to inspect, double-click a folder bubble to drill in.' : 'İpucu: İncelemek için tıklayın, klasörün içine girmek için çift tıklayın.'}</div>
-            </div>
-          `;
-        };
+      if (mode === 'bubble' && !otherItemsOverride) {
+        const stageW = Math.max(640, Math.min(960, (bodyEl.clientWidth || 780) - 24));
+        const stageH = 440;
+        const { nodes } = layoutOrganicBubbles(entries, stageW, stageH, 11);
 
         bodyEl.innerHTML = `
-          <div class="sl-bubble-layout">
-            <div class="sl-bubble-stage">
-              ${bubbleEntries.length === 0
-                ? `<div style="color:var(--muted);font-size:13px;">${en ? 'This folder is empty.' : 'Bu klasör boş.'}</div>`
-                : bubbleEntries.map((e, i) => {
-                    const ratio = Math.sqrt(Math.max(0.03, Number(e.bytes || 0) / maxBytes));
-                    const sizePx = Math.round(74 + ratio * 102);
-                    const [c1, c2] = palette[i % palette.length];
-                    const isSel = selectedEntry && selectedEntry.path === e.path;
+          <div class="r7-bubble-stage-wrap">
+            ${nodes.length === 0
+              ? `<div style="color:var(--muted);font-size:13px;text-align:center;padding:48px;">${en ? 'This folder is empty.' : 'Bu klasör boş.'}</div>`
+              : `<div class="r7-bubble-stage" style="height:${stageH}px;">
+                  ${nodes.map((n, idx) => {
+                    const diam = n.r * 2;
+                    const label = n.isOther ? (en ? n.nameEn : n.name) : n.name;
+                    const iconHtml = n.isOther ? otherSvg(16) : (n.isDir ? folderSvg(n.r >= 62 ? 20 : 16) : fileSvg(15));
                     return `
-                      <button type="button" class="sl-bubble ${isSel ? 'selected' : ''}" data-idx="${i}" title="${escapeHtml(e.name)} — ${formatBytes(e.bytes)} (${e.percent}%)" style="width:${sizePx}px;height:${sizePx}px;background:radial-gradient(circle at 30% 25%, ${c2}, ${c1} 75%);">
-                        <span class="sl-bubble-name">${e.isDir ? '📁 ' : ''}${escapeHtml(e.name)}</span>
-                        <span class="sl-bubble-size">${formatBytes(e.bytes)}</span>
-                        ${sizePx >= 104 ? `<span class="sl-bubble-pct">${e.percent}%</span>` : ''}
+                      <button type="button" class="r7-bubble ${n.tone}" data-bidx="${idx}"
+                        aria-label="${escapeHtml(label)} ${formatBytes(n.bytes)}"
+                        title="${escapeHtml(label)} — ${formatBytes(n.bytes)} (${n.percent}%)"
+                        style="left:${(n.x / stageW) * 100}%;top:${n.y}px;width:${diam}px;height:${diam}px;">
+                        <span class="r7-bubble-icon">${iconHtml}</span>
+                        <span class="r7-bubble-name">${escapeHtml(label)}</span>
+                        <span class="r7-bubble-size">${formatBytes(n.bytes)}</span>
                       </button>
                     `;
                   }).join('')}
-            </div>
-            <div id="sl-detail-wrap">${renderDetailPanel(selectedEntry)}</div>
+                </div>`}
           </div>
         `;
 
-        const bindDetailActions = () => {
-          const detailWrap = bodyEl.querySelector('#sl-detail-wrap');
-          if (!detailWrap || !selectedEntry) return;
-          bindRevealButtons(detailWrap);
-          detailWrap.querySelector('#sl-detail-open')?.addEventListener('click', () => {
-            if (selectedEntry?.isDir) loadSpaceLens(selectedEntry.path);
-          });
-          detailWrap.querySelector('#sl-detail-collect')?.addEventListener('click', (ev) => {
-            const added = toggleCollectorPath(selectedEntry.path, selectedEntry.bytes);
-            ev.currentTarget.textContent = added
-              ? (en ? '− Remove from Collector' : '− Sepetten Çıkar')
-              : (en ? '+ Add to Collector' : '+ Sepet');
-            refreshCollectorButton();
-          });
-        };
-
-        bodyEl.querySelectorAll('.sl-bubble').forEach((btn) => {
-          const entry = bubbleEntries[Number(btn.dataset.idx)];
-          btn.addEventListener('click', () => {
-            selectedEntry = entry;
-            bodyEl.querySelectorAll('.sl-bubble').forEach((x) => x.classList.toggle('selected', x === btn));
-            const detailWrap = bodyEl.querySelector('#sl-detail-wrap');
-            if (detailWrap) {
-              detailWrap.innerHTML = renderDetailPanel(selectedEntry);
-              bindDetailActions();
+        bodyEl.querySelectorAll('.r7-bubble').forEach((btn) => {
+          const node = nodes[Number(btn.dataset.bidx)];
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (node.isOther) {
+              renderSpaceLensBody(node.otherItems || []);
+              return;
             }
-          });
-          btn.addEventListener('dblclick', () => {
-            if (entry?.isDir) loadSpaceLens(entry.path);
+            if (node.isDir) {
+              loadSpaceLens(node.path);
+              return;
+            }
+            openFileActionMenu(node, btn);
           });
         });
-
-        bindDetailActions();
         return;
       }
 
-      // Liste + Sunburst Görünümü
+      // Liste Görünümü (tam genişlik, sabit sağ panel yok; klasör satırı tek tıkla içine girer)
+      const listItems = otherItemsOverride || entries;
       bodyEl.innerHTML = `
-        <div class="spacelens-layout">
-          <div class="sunburst-box">
-            <svg width="260" height="260" viewBox="0 0 260 260">
-              ${svgPaths}
-              <text x="130" y="126" text-anchor="middle" fill="var(--text)" font-size="18" font-weight="800">${formatBytes(data.totalBytes)}</text>
-              <text x="130" y="146" text-anchor="middle" fill="var(--muted)" font-size="11">${en ? 'Local Disk Usage' : 'Yerel Disk Kullanımı'}</text>
-            </svg>
-            <div style="font-size:12px;color:var(--muted);margin-top:8px;">${en ? 'Click folders to drill in or add items to the Collector.' : 'Klasörlere tıklayarak derinlemesine inebilir veya Sepete ekleyebilirsiniz.'}</div>
-          </div>
-
+        <div class="card">
+          ${otherItemsOverride ? `
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <strong>${en ? `Other Small Items (${listItems.length})` : `Diğer Küçük Öğeler (${listItems.length})`}</strong>
+              <button type="button" class="btn btn-sm" id="r7-back-bubbles">← ${en ? 'Back to Bubbles' : 'Balonlara Dön'}</button>
+            </div>
+          ` : ''}
           <div class="item-list">
-            ${entries.map((e, i) => `
-              <div class="item-row">
-                <div style="min-width:0;flex:1;">
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <span style="width:10px;height:10px;border-radius:99px;background:${solidPalette[i % solidPalette.length]};flex-shrink:0;"></span>
-                    <span class="item-name">${e.isDir ? '📁' : '📄'} ${escapeHtml(e.name)}</span>
-                    <span class="pill">${e.percent}%</span>
-                    ${e.cloudBytes > 0 ? `<span class="pill">${en ? 'Cloud:' : 'Bulut:'} ${formatBytes(e.cloudBytes)}</span>` : ''}
-                    ${e.truncated ? `<span class="pill pill-warn" title="${en ? 'Large folder reached scan cap' : 'Çok büyük klasör tarama sınırına ulaştı'}">${en ? 'Partial' : 'Kısmi'}</span>` : ''}
+            ${listItems.length === 0
+              ? `<div style="color:var(--muted);text-align:center;padding:24px;">${en ? 'No items in this folder.' : 'Bu klasörde öğe bulunamadı.'}</div>`
+              : listItems.map((e) => `
+                <div class="item-row ${e.isDir ? 'r7-list-row-dir' : ''}" data-row-path="${escapeHtml(e.path)}" data-row-isdir="${e.isDir ? '1' : '0'}" ${e.isDir ? 'tabindex="0" role="button"' : ''}>
+                  <div style="min-width:0;flex:1;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <span class="r7-bubble-icon">${e.isDir ? folderSvg(16) : fileSvg(15)}</span>
+                      <span class="item-name">${escapeHtml(e.name)}</span>
+                      <span class="pill">${e.percent ?? 0}%</span>
+                      ${e.cloudBytes > 0 ? `<span class="pill">${en ? 'Cloud:' : 'Bulut:'} ${formatBytes(e.cloudBytes)}</span>` : ''}
+                      ${e.truncated ? `<span class="pill pill-warn">${en ? 'Partial' : 'Kısmi'}</span>` : ''}
+                    </div>
+                    <div class="progress-track" style="margin-top:6px;"><div class="progress-fill" style="width:${Math.max(2, e.percent || 0)}%"></div></div>
                   </div>
-                  <div class="progress-track" style="margin-top:6px;"><div class="progress-fill" style="width:${Math.max(2, e.percent)}%"></div></div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="item-size">${formatBytes(e.bytes)}</span>
+                    <button type="button" class="btn btn-sm r5-reveal-btn" data-path="${escapeHtml(e.path)}">${en ? 'Finder' : 'Finder’da Göster'}</button>
+                    ${e.cloudOnly
+                      ? `<span class="pill">${en ? 'Cloud' : 'Bulutta'}</span>`
+                      : `<button type="button" class="btn btn-sm sl-collect" data-path="${escapeHtml(e.path)}" data-bytes="${e.bytes}">${state.collector.some((x) => x.path === e.path) ? (en ? '− Remove' : '− Sepetten Çıkar') : (en ? '+ Collector' : '+ Sepet')}</button>`}
+                  </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <span class="item-size">${formatBytes(e.bytes)}</span>
-                  ${e.isDir ? `<button type="button" class="btn btn-sm sl-open" data-path="${escapeHtml(e.path)}">${en ? 'Open' : 'Aç'}</button>` : ''}
-                  <button type="button" class="btn btn-sm r5-reveal-btn" data-path="${escapeHtml(e.path)}">${en ? 'Finder' : 'Finder’da Göster'}</button>
-                  ${e.cloudOnly
-                    ? `<span class="pill" title="${en ? 'Cloud-only item cannot be deleted locally' : 'Bulutta duran öğe silinemez'}">${en ? 'Cloud' : 'Bulutta'}</span>`
-                    : `<button type="button" class="btn btn-sm sl-collect" data-path="${escapeHtml(e.path)}" data-bytes="${e.bytes}">${state.collector.some((x) => x.path === e.path) ? (en ? '− Remove' : '− Sepetten Çıkar') : (en ? '+ Collector' : '+ Sepet')}</button>`}
-                </div>
-              </div>
-            `).join('')}
-            ${data.otherCount > 0 ? `
+              `).join('')}
+            ${!otherItemsOverride && data.otherCount > 0 ? `
               <div class="item-row" style="opacity:0.85;">
                 <div style="min-width:0;">
                   <div class="item-name">${en ? `Other ${data.otherCount} small items` : `Diğer ${data.otherCount} küçük öğe`}</div>
-                  <div class="item-path">${en ? 'Included in total disk usage' : 'Toplam disk kullanımına dahildir'}</div>
+                  <div class="item-path">${en ? 'Included in scanned folder total' : 'Taranan klasör toplamına dahildir'}</div>
                 </div>
                 <span class="item-size">${formatBytes(data.otherBytes)}</span>
               </div>
@@ -1382,16 +1365,24 @@ async function loadSpaceLens(dirPath = null) {
         </div>
       `;
 
+      bodyEl.querySelector('#r7-back-bubbles')?.addEventListener('click', () => renderSpaceLensBody(null));
       bindRevealButtons(bodyEl);
-      bodyEl.querySelectorAll('.sl-open').forEach((b) => b.addEventListener('click', () => loadSpaceLens(b.dataset.path)));
-      bodyEl.querySelectorAll('.sun-slice').forEach((s) => {
-        s.style.cursor = 'pointer';
-        s.addEventListener('click', () => {
-          if (s.dataset.isdir === '1') loadSpaceLens(s.dataset.path);
+      bodyEl.querySelectorAll('.r7-list-row-dir').forEach((row) => {
+        const openRow = (ev) => {
+          if (ev.target.closest('button')) return;
+          loadSpaceLens(row.dataset.rowPath);
+        };
+        row.addEventListener('click', openRow);
+        row.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            loadSpaceLens(row.dataset.rowPath);
+          }
         });
       });
       bodyEl.querySelectorAll('.sl-collect').forEach((b) => {
-        b.addEventListener('click', () => {
+        b.addEventListener('click', (ev) => {
+          ev.stopPropagation();
           const added = toggleCollectorPath(b.dataset.path, b.dataset.bytes);
           b.textContent = added
             ? (en ? '− Remove' : '− Sepetten Çıkar')
@@ -1402,38 +1393,43 @@ async function loadSpaceLens(dirPath = null) {
     };
 
     root.innerHTML = `
-      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
-        <div style="min-width:0;">
-          <h2 style="margin:0 0 4px 0;font-size:18px;">${en ? 'Space Lens' : 'Alan Merceği (Space Lens)'}</h2>
-          <div class="item-path" style="max-width:600px;">${escapeHtml(data.path)}</div>
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:12px;flex-wrap:wrap;">
+        <div style="min-width:0;flex:1;">
+          <h2 style="margin:0 0 2px 0;font-size:18px;">${en ? 'Space Lens' : 'Alan Merceği'} · <span style="color:var(--accent);">${escapeHtml(data.scopeLabel || data.path)}</span></h2>
+          <nav class="r7-breadcrumbs" aria-label="${en ? 'Folder path' : 'Klasör yolu'}">
+            ${crumbs.map((c, idx) => `
+              ${idx > 0 ? '<span style="color:var(--muted);font-size:11px;">›</span>' : ''}
+              <button type="button" class="r7-crumb ${idx === crumbs.length - 1 ? 'current' : ''}" data-crumb="${escapeHtml(c.path)}">${escapeHtml(c.label)}</button>
+            `).join('')}
+          </nav>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <div class="sl-view-switch" role="group" aria-label="${en ? 'View mode' : 'Görünüm kipi'}">
-            <button type="button" class="sl-mode-btn ${state.spaceLensViewMode === 'bubble' ? 'active' : ''}" data-mode="bubble">${en ? 'Bubble View' : 'Baloncuk Görünümü'}</button>
-            <button type="button" class="sl-mode-btn ${state.spaceLensViewMode === 'list' ? 'active' : ''}" data-mode="list">${en ? 'List View' : 'Liste Görünümü'}</button>
+          <div class="rev6-seg" role="group" aria-label="${en ? 'View mode' : 'Görünüm kipi'}">
+            <button type="button" class="rev6-seg-btn sl-mode-btn ${state.spaceLensViewMode === 'bubble' ? 'active' : ''}" data-mode="bubble">${en ? 'Bubbles' : 'Balonlar'}</button>
+            <button type="button" class="rev6-seg-btn sl-mode-btn ${state.spaceLensViewMode === 'list' ? 'active' : ''}" data-mode="list">${en ? 'List' : 'Liste'}</button>
           </div>
-          ${data.parent ? `<button type="button" class="btn btn-sm" id="btn-sl-up">↑ ${en ? 'Parent Folder' : 'Üst Klasör'}</button>` : ''}
+          ${data.parent ? `<button type="button" class="btn btn-sm" id="btn-sl-up">← ${en ? 'Back' : 'Geri'}</button>` : ''}
           <button type="button" class="btn btn-sm btn-primary" id="btn-sl-clean-collector" ${state.collector.length === 0 ? 'disabled' : ''}>
             ${en ? 'Clean Collector' : 'Sepeti Temizle'} (${state.collector.length})
           </button>
         </div>
       </div>
 
-      <div class="rev4-grid-3" style="margin-bottom:16px;">
+      <div class="rev4-grid-3" style="margin-bottom:14px;">
         <div class="rev4-stat-card">
-          <div class="rev4-stat-label">${en ? 'Measured Local Total' : 'Ölçülen Yerel Toplam'}</div>
+          <div class="rev4-stat-label">${en ? 'Scanned Scope Total' : 'Taranan Kapsam Toplamı'}</div>
           <div class="rev4-stat-val" style="color:var(--accent);">${formatBytes(data.totalBytes)}</div>
-          <div class="rev4-stat-sub">${hasPartial ? (en ? 'Estimated total (partial scan)' : 'Tahmini toplam (kısmi tarama)') : (en ? 'Complete folder measurement' : 'Tam klasör ölçümü')}</div>
+          <div class="rev4-stat-sub">${escapeHtml(data.scopeLabel || data.path)}${hasPartial ? (en ? ' · partial' : ' · kısmi') : ''}</div>
         </div>
         <div class="rev4-stat-card">
-          <div class="rev4-stat-label">${en ? 'Inaccessible Folders' : 'Erişilemeyen Klasörler'}</div>
-          <div class="rev4-stat-val" style="color:${inaccessibleCount > 0 ? 'var(--warn)' : 'var(--text)'};">${inaccessibleCount}</div>
-          <div class="rev4-stat-sub">${inaccessibleCount > 0 ? (en ? 'Excluded from measured total due to permissions' : 'İzin kısıtı nedeniyle ölçülen toplama dahil değil') : (en ? 'All scanned subfolders readable' : 'Taranan alt klasörlerin tümü okunabildi')}</div>
+          <div class="rev4-stat-label">${en ? 'Disk Total Used' : 'Diskte Kullanılan Toplam'}</div>
+          <div class="rev4-stat-val">${data.volumeUsedBytes != null ? formatBytes(data.volumeUsedBytes) : '—'}</div>
+          <div class="rev4-stat-sub">${data.volumeTotalBytes != null ? `${en ? 'of' : '/'} ${formatBytes(data.volumeTotalBytes)}` : (en ? 'Startup volume' : 'Başlangıç diski')}</div>
         </div>
         <div class="rev4-stat-card">
-          <div class="rev4-stat-label">${en ? 'Estimate Status' : 'Tahmini Toplam Durumu'}</div>
-          <div class="rev4-stat-val" style="font-size:16px;">${hasPartial ? (en ? 'Estimated' : 'Tahmini Toplam') : (en ? 'Exact' : 'Kesin Ölçüm')}</div>
-          <div class="rev4-stat-sub">${data.estimatedTotalBytes ? `${en ? 'Est.:' : 'Tahmini:'} ${formatBytes(data.estimatedTotalBytes)}` : (en ? 'Cloud-only items excluded' : 'Yalnızca bulutta duranlar hariç')}</div>
+          <div class="rev4-stat-label">${en ? 'Unmeasured / System & Other' : 'Ölçülmeyen / Sistem & Diğer'}</div>
+          <div class="rev4-stat-val" style="color:${inaccessibleCount > 0 ? 'var(--warn)' : 'var(--text)'};">${data.unmeasuredBytes != null ? formatBytes(data.unmeasuredBytes) : '—'}</div>
+          <div class="rev4-stat-sub">${data.isHomeDir ? (en ? 'Outside home folder (macOS, apps, other users)' : 'Ev dizini dışı (macOS, uygulamalar, diğer alan)') : `${inaccessibleCount} ${en ? 'inaccessible dirs' : 'erişilemeyen klasör'}`}</div>
         </div>
       </div>
 
@@ -1441,10 +1437,13 @@ async function loadSpaceLens(dirPath = null) {
     `;
 
     root.querySelector('#btn-sl-up')?.addEventListener('click', () => loadSpaceLens(data.parent));
+    root.querySelectorAll('.r7-crumb').forEach((b) => {
+      b.addEventListener('click', () => loadSpaceLens(b.dataset.crumb));
+    });
     root.querySelectorAll('.sl-mode-btn').forEach((b) => {
       b.addEventListener('click', () => {
         state.spaceLensViewMode = b.dataset.mode;
-        renderSpaceLensBody();
+        renderSpaceLensBody(null);
       });
     });
     root.querySelector('#btn-sl-clean-collector')?.addEventListener('click', () => {

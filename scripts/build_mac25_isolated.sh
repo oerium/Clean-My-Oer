@@ -6,21 +6,21 @@ NODE_BIN="${NODE_BIN:-$(command -v node || echo /usr/local/bin/node)}"
 VERSION="$("$NODE_BIN" -e "console.log(JSON.parse(require('fs').readFileSync('$ROOT_DIR/version.json','utf8')).version)")"
 BUILD_NUM="$("$NODE_BIN" -e "console.log(JSON.parse(require('fs').readFileSync('$ROOT_DIR/version.json','utf8')).build)")"
 OUT_DIR="${1:-$(cd "$ROOT_DIR/.." && pwd)}"
-APP_NAME="${OER_APP_NAME:-Clean My OER Mac25 Rev6}"
+APP_NAME="${OER_APP_NAME:-Clean My OER Mac25 Rev7}"
 APP_BUNDLE="$OUT_DIR/Clean-My-OER-Mac25.app"
-BUNDLE_ID="${OER_BUNDLE_ID:-com.oerium.cleanmyoer.mac25.rev6}"
+BUNDLE_ID="${OER_BUNDLE_ID:-com.oerium.cleanmyoer.mac25.rev7}"
 
-echo "==> Clean My OER Mac25 Rev6 (v${VERSION} · Build ${BUILD_NUM}) İzole Test Paketi Derleniyor..."
+echo "==> Clean My OER Mac25 Rev7 (v${VERSION} · Build ${BUILD_NUM}) İzole Test Paketi Derleniyor..."
 mkdir -p "$OUT_DIR"
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources/app"
 mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
 
-# 1. Native Swift kabuğunu MAC25_ISOLATED + MAC25_REV6 bayrağıyla derle (canlı OTA kapalı, izole Rev6 veri/log dizini)
-SWIFT_CACHE_DIR="/tmp/oer-mac25-rev6-swift-cache"
+# 1. Native Swift kabuğunu MAC25_ISOLATED + MAC25_REV7 bayrağıyla derle (canlı OTA kapalı, izole Rev7 veri/log dizini)
+SWIFT_CACHE_DIR="/tmp/oer-mac25-rev7-swift-cache"
 mkdir -p "$SWIFT_CACHE_DIR"
-CLANG_MODULE_CACHE_PATH="$SWIFT_CACHE_DIR" swiftc -O -D MAC25_ISOLATED -D MAC25_REV6 -swift-version 5 \
+CLANG_MODULE_CACHE_PATH="$SWIFT_CACHE_DIR" swiftc -O -D MAC25_ISOLATED -D MAC25_REV7 -swift-version 5 \
   -module-cache-path "$SWIFT_CACHE_DIR" \
   -target arm64-apple-macos14.0 \
   -framework Cocoa \

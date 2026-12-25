@@ -660,37 +660,73 @@ export function mountStudioRev6Extras(container, ctx) {
   });
 }
 
-/* ======================== 8. YEREL CLEAN MY OER ASİSTANI ======================== */
+/* ======================== 8. YEREL CLEAN MY OER ASİSTANI (KÜÇÜK AÇILIR BİLDİRİM/ÖNERİ SAYACI) ======================== */
 export async function mountLocalAssistantPanel(container, ctx) {
   const { api, en, escapeHtml: esc } = ctx;
   try {
     const data = await api('GET /api/rev6/assistant/insights');
     const findings = data?.findings || [];
     if (!findings.length || !container.isConnected) return;
-    const panel = document.createElement('section');
-    panel.className = 'card rev6-assistant-card';
-    panel.style.marginTop = '18px';
-    panel.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
-        <div>
-          <h3 style="margin:0 0 2px;font-size:15.5px;">✦ ${txt(en, 'Yerel Clean My OER Asistanı', 'Local Clean My OER Assistant')}</h3>
-          <p class="rev4-sub">${txt(en, 'Gerçek yerel ölçümleri açıklar ve ilgili ekranlara yönlendirir. Buluta veri göndermez, otomatik işlem yapmaz.', 'Explains real local findings and links to relevant tools. Offline only, never acts automatically.')}</p>
+
+    // Eski büyük Asistan kartı yerine üst çubukta (veya ana ekran üst köşesinde) küçük açılır öneri sayacı
+    const topbarRight = document.querySelector('.topbar-right');
+    document.getElementById('r7-assistant-wrap')?.remove();
+
+    const wrap = document.createElement('div');
+    wrap.id = 'r7-assistant-wrap';
+    wrap.className = 'r7-assistant-wrap';
+    wrap.innerHTML = `
+      <button type="button" class="btn btn-sm topbar-chip r7-assistant-trigger" id="r7-assistant-trigger" aria-expanded="false" aria-controls="r7-assistant-popover" title="${txt(en, 'Yerel öneri ve bildirimler', 'Local tips & notifications')}">
+        <span aria-hidden="true">✦</span>
+        <span class="r7-assistant-count">${findings.length}</span>
+      </button>
+      <div class="r7-assistant-popover" id="r7-assistant-popover" role="region" aria-label="${txt(en, 'Yerel Öneriler', 'Local Suggestions')}" hidden>
+        <div class="r7-assistant-pop-head">
+          <strong>✦ ${txt(en, 'Yerel Öneriler', 'Local Suggestions')}</strong>
+          <span class="rev4-badge rev4-badge-protected">${txt(en, '100% Yerel', '100% Local')}</span>
         </div>
-        <span class="rev4-badge rev4-badge-protected">${txt(en, '100% Yerel', '100% Local')}</span>
-      </div>
-      <div class="item-list">
-        ${findings.map((f) => `
-          <div class="item-row">
-            <div style="min-width:0;flex:1;">
-              <div class="item-name">${esc(f.title)}</div>
-              <div class="item-path">${esc(f.explanation)}</div>
+        <div class="r7-assistant-list">
+          ${findings.map((f) => `
+            <div class="r7-assistant-item">
+              <div style="min-width:0;flex:1;">
+                <div class="item-name" style="font-size:12.5px;">${esc(f.title)}</div>
+                <div class="item-path" style="font-size:11.5px;">${esc(f.explanation)}</div>
+              </div>
+              <button type="button" class="btn btn-sm" data-goto="${esc(f.actionView)}">${esc(f.actionLabel)}</button>
             </div>
-            <button class="btn btn-sm" data-goto="${esc(f.actionView)}">${esc(f.actionLabel)}</button>
-          </div>
-        `).join('')}
+          `).join('')}
+        </div>
       </div>
     `;
-    container.appendChild(panel);
+
+    if (topbarRight) {
+      topbarRight.insertBefore(wrap, topbarRight.firstChild);
+    } else {
+      container.prepend(wrap);
+    }
+
+    const trigger = wrap.querySelector('#r7-assistant-trigger');
+    const pop = wrap.querySelector('#r7-assistant-popover');
+    const closePop = () => {
+      if (!pop) return;
+      pop.hidden = true;
+      trigger?.setAttribute('aria-expanded', 'false');
+    };
+    trigger?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const next = pop.hidden;
+      pop.hidden = !next;
+      trigger.setAttribute('aria-expanded', next ? 'true' : 'false');
+    });
+    pop?.addEventListener('click', (e) => {
+      if (e.target.closest('[data-goto]')) closePop();
+    });
+    document.addEventListener('click', (e) => {
+      if (!wrap.contains(e.target)) closePop();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closePop();
+    });
   } catch {
     // sessiz geç
   }
