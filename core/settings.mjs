@@ -30,14 +30,15 @@ export const DEFAULT_SETTINGS = {
 
 export function getConfigDir() {
   if (process.env.OER_CONFIG_DIR) return process.env.OER_CONFIG_DIR;
+  const appDirName = process.env.OER_MAC25_ISOLATED === '1' ? 'CleanMyOER-Mac25' : 'OERTemizlikRobotu';
   if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'OERTemizlikRobotu');
+    return path.join(os.homedir(), 'Library', 'Application Support', appDirName);
   }
   if (process.platform === 'win32') {
     const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-    return path.join(appData, 'OERTemizlikRobotu');
+    return path.join(appData, appDirName);
   }
-  return path.join(os.homedir(), '.config', 'OERTemizlikRobotu');
+  return path.join(os.homedir(), '.config', appDirName);
 }
 
 export function getSettingsPath() {

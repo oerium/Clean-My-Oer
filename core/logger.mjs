@@ -12,14 +12,15 @@ const MAX_LOG_BYTES = 2 * 1024 * 1024; // 2 MB rotasyon sınırı
 
 export function getLogDir() {
   if (process.env.OER_LOG_DIR) return process.env.OER_LOG_DIR;
+  const appDirName = process.env.OER_MAC25_ISOLATED === '1' ? 'CleanMyOER-Mac25' : 'OERTemizlikRobotu';
   if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Logs', 'OERTemizlikRobotu');
+    return path.join(os.homedir(), 'Library', 'Logs', appDirName);
   }
   if (process.platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-    return path.join(localAppData, 'OERTemizlikRobotu', 'Logs');
+    return path.join(localAppData, appDirName, 'Logs');
   }
-  return path.join(os.homedir(), '.local', 'share', 'OERTemizlikRobotu', 'logs');
+  return path.join(os.homedir(), '.local', 'share', appDirName, 'logs');
 }
 
 export function getLogFilePath() {

@@ -13,18 +13,45 @@ import platform from './platform/index.mjs';
 import { computeFileSha256, isPathProtectedForDeletion } from './security.mjs';
 import { loadSettings } from './settings.mjs';
 
-/** Bir klasörün gerçek yerel disk boyutunu ve dosya sayısını asenkron hesaplar (bulut dosyalarını indirtmez). */
+/** Bir klasörün gerçek yerel disk boyutunu ve dosya sayısını asenkron hesaplar (bulut dosyalarını indirtmez, hardlinkleri tek sayar). */
 export async function measurePath(targetPath, opts = {}) {
   const maxDepth = opts.maxDepth ?? 6;
   const maxEntries = opts.maxEntries ?? 4000;
   const excludeSet = new Set((opts.excludePaths || []).map((p) => path.resolve(p)));
+  const seenInodes = opts.seenInodes instanceof Set ? opts.seenInodes : new Set();
   let totalBytes = 0;
+  let logicalBytes = 0;
   let cloudBytes = 0;
   let fileCount = 0;
   let scannedEntries = 0;
+  let truncated = false;
+
+  async function recordFile(filePath, st) {
+    scannedEntries++;
+    if (st.nlink > 1 && st.ino) {
+      const inodeKey = `${st.dev || 0}:${st.ino}`;
+      if (seenInodes.has(inodeKey)) return;
+      seenInodes.add(inodeKey);
+    }
+    const placeholder = await platform.isCloudPlaceholder(filePath, st);
+    if (placeholder) {
+      cloudBytes += st.size || 0;
+    } else {
+      totalBytes += platform.getActualDiskBytes(st);
+      logicalBytes += st.size || 0;
+      fileCount++;
+    }
+  }
 
   async function walk(curPath, depth) {
-    if (depth > maxDepth || scannedEntries >= maxEntries) return;
+    if (depth > maxDepth) {
+      truncated = true;
+      return;
+    }
+    if (scannedEntries >= maxEntries) {
+      truncated = true;
+      return;
+    }
     if (depth > 0 && excludeSet.has(path.resolve(curPath))) return;
     let st;
     try {
@@ -34,14 +61,7 @@ export async function measurePath(targetPath, opts = {}) {
     }
     if (st.isSymbolicLink()) return;
     if (st.isFile()) {
-      scannedEntries++;
-      const placeholder = await platform.isCloudPlaceholder(curPath, st);
-      if (placeholder) {
-        cloudBytes += st.size || 0;
-      } else {
-        totalBytes += platform.getActualDiskBytes(st);
-        fileCount++;
-      }
+      await recordFile(curPath, st);
       return;
     }
     if (!st.isDirectory()) return;
@@ -53,22 +73,18 @@ export async function measurePath(targetPath, opts = {}) {
       return;
     }
     for (const entry of entries) {
-      if (scannedEntries >= maxEntries) break;
+      if (scannedEntries >= maxEntries) {
+        truncated = true;
+        break;
+      }
       if (entry.isSymbolicLink()) continue;
       const child = path.join(curPath, entry.name);
       if (entry.isDirectory()) {
         await walk(child, depth + 1);
       } else if (entry.isFile()) {
-        scannedEntries++;
         try {
           const cst = await fsp.lstat(child);
-          const placeholder = await platform.isCloudPlaceholder(child, cst);
-          if (placeholder) {
-            cloudBytes += cst.size || 0;
-          } else {
-            totalBytes += platform.getActualDiskBytes(cst);
-            fileCount++;
-          }
+          await recordFile(child, cst);
         } catch {
           // Erişim izni yok
         }
@@ -77,7 +93,7 @@ export async function measurePath(targetPath, opts = {}) {
   }
 
   await walk(targetPath, 0);
-  return { bytes: totalBytes, cloudBytes, fileCount, truncated: scannedEntries >= maxEntries };
+  return { bytes: totalBytes, logicalBytes, cloudBytes, fileCount, truncated };
 }
 
 /** Belirli bir kategori (junk, creative, mail, privacy) için tarama yapar. */
@@ -264,10 +280,146 @@ export async function scanSecurity() {
   };
 }
 
-/** Kurulu uygulamalar ve ilişkili kalıntı klasörleri (Pearcleaner / AppCleaner ilhamlı). */
-export async function scanApps() {
+const ADOBE_PROTECTED_EXTS = new Set([
+  '.prproj', '.aep', '.aepx', '.psd', '.psb', '.ai', '.indd', '.lrcat', '.lrdata',
+  '.mogrt', '.ffx', '.cube', '.look', '.xmp', '.ase', '.abr', '.asl', '.atn',
+  '.mp4', '.mov', '.mxf', '.avi', '.mkv', '.wav', '.aif', '.aiff', '.mp3',
+  '.raw', '.cr2', '.cr3', '.nef', '.arw', '.dng', '.braw', '.r3d',
+  '.pem', '.p12', '.keychain', '.kdbx',
+]);
+
+const ADOBE_PROTECTED_DIR_NAMES = new Set([
+  'presets', 'settings', 'workspaces', 'plug-ins', 'plugins', 'cep',
+  'slstore', 'oobe', 'license', 'licensing', 'fonts', 'scripts', 'templates',
+  'essential graphics', 'motion graphics templates', 'luts',
+]);
+
+export function isAdobeProtectedEntry(entryPath, isDir = false) {
+  const base = path.basename(String(entryPath || '')).toLowerCase();
+  if (isDir) {
+    return ADOBE_PROTECTED_DIR_NAMES.has(base);
+  }
+  const ext = path.extname(base).toLowerCase();
+  return ADOBE_PROTECTED_EXTS.has(ext);
+}
+
+/**
+ * Madde 8: Adobe uygulamalarının (Premiere Pro, After Effects, Media Encoder, Photoshop,
+ * Illustrator, Lightroom, CameraRaw, Common Media Cache / Peak Files) önbelleklerini
+ * aktif proje, preset, lisans ve kaynak medyalara ASLA dokunmadan tarar.
+ */
+export async function scanAdobeCaches(opts = {}) {
+  const settings = loadSettings();
+  const customTargets = Array.isArray(opts.targets) ? opts.targets : null;
+  const targets = customTargets || (platform.getScanTargets().creative || []).filter((t) => t.vendor === 'adobe');
+
+  const items = [];
+  let totalBytes = 0;
+  let totalProtectedSkipped = 0;
+
+  async function inspectAdobeTree(rootDir) {
+    const cleanableFiles = [];
+    const protectedFiles = [];
+    let bytes = 0;
+    let fileCount = 0;
+    let visited = 0;
+    const maxEntries = opts.maxEntries ?? 25000;
+
+    async function walk(dir, depth) {
+      if (depth > 16 || visited >= maxEntries) return;
+      let entries;
+      try {
+        entries = await fsp.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (visited >= maxEntries) break;
+        if (e.isSymbolicLink()) continue;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (isAdobeProtectedEntry(full, true)) {
+            protectedFiles.push({ path: full, reason: `Korunan Adobe klasörü (${e.name})` });
+            continue;
+          }
+          const prot = isPathProtectedForDeletion(full, settings.whitelist);
+          if (prot.protected) {
+            protectedFiles.push({ path: full, reason: prot.reason });
+            continue;
+          }
+          await walk(full, depth + 1);
+        } else if (e.isFile()) {
+          visited++;
+          if (isAdobeProtectedEntry(full, false)) {
+            protectedFiles.push({ path: full, reason: `Korunan Adobe proje/medya dosyası (${path.extname(e.name)})` });
+            continue;
+          }
+          const prot = isPathProtectedForDeletion(full, settings.whitelist);
+          if (prot.protected) {
+            protectedFiles.push({ path: full, reason: prot.reason });
+            continue;
+          }
+          try {
+            const st = await fsp.lstat(full);
+            const placeholder = await platform.isCloudPlaceholder(full, st);
+            if (placeholder) continue;
+            const fileBytes = platform.getActualDiskBytes(st);
+            bytes += fileBytes;
+            fileCount++;
+            cleanableFiles.push({ name: e.name, path: full, bytes: fileBytes, isDir: false });
+          } catch {
+            // Okunamayan dosya atlanır
+          }
+        }
+      }
+    }
+
+    await walk(rootDir, 0);
+    cleanableFiles.sort((a, b) => b.bytes - a.bytes);
+    return { bytes, fileCount, cleanableFiles, protectedFiles };
+  }
+
+  for (const t of targets) {
+    if (!t?.path || !fs.existsSync(t.path)) continue;
+    const res = await inspectAdobeTree(t.path);
+    totalProtectedSkipped += res.protectedFiles.length;
+    if (res.bytes === 0 && res.fileCount === 0 && res.protectedFiles.length === 0) continue;
+
+    totalBytes += res.bytes;
+    items.push({
+      id: t.id || path.basename(t.path).toLowerCase().replace(/\s+/g, '_'),
+      name: t.name || path.basename(t.path),
+      path: path.resolve(t.path),
+      bytes: res.bytes,
+      fileCount: res.fileCount,
+      safe: true,
+      hasProtectedInside: res.protectedFiles.length > 0,
+      protectedCount: res.protectedFiles.length,
+      protectedFiles: res.protectedFiles.slice(0, 20),
+      // Korunan dosya varsa klasörün kendisi değil, yalnızca güvenli alt önbellek dosyaları temizlenir
+      cleanablePaths: res.cleanableFiles.map((f) => f.path),
+      children: res.cleanableFiles.slice(0, 25),
+    });
+  }
+
+  items.sort((a, b) => b.bytes - a.bytes);
+  return {
+    category: 'adobe',
+    totalBytes,
+    itemCount: items.length,
+    protectedSkippedCount: totalProtectedSkipped,
+    items,
+  };
+}
+
+/**
+ * Madde 10: Kurulu uygulamalar, paket boyutu, ilişkili Cache belleği ve toplam alan analizi.
+ * opts.appDirs / opts.cacheDirs / opts.supportDirs sentetik testler için override edilebilir.
+ */
+export async function scanApps(opts = {}) {
   const targets = platform.getScanTargets();
-  const appDirs = process.platform === 'win32'
+  const home = os.homedir();
+  const defaultAppDirs = process.platform === 'win32'
     ? [
         targets.appsDir,
         path.join(process.env.ProgramFiles || 'C:\\Program Files'),
@@ -275,53 +427,169 @@ export async function scanApps() {
       ].filter((d) => d && fs.existsSync(d))
     : [targets.appsDir].filter((d) => d && fs.existsSync(d));
 
+  const appDirs = Array.isArray(opts.appDirs)
+    ? opts.appDirs.filter((d) => d && fs.existsSync(d))
+    : defaultAppDirs;
+
+  const defaultCacheDirs = process.platform === 'darwin'
+    ? [path.join(home, 'Library', 'Caches')]
+    : [path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'))];
+
+  const cacheDirs = Array.isArray(opts.cacheDirs)
+    ? opts.cacheDirs.filter((d) => d && fs.existsSync(d))
+    : defaultCacheDirs.filter((d) => d && fs.existsSync(d));
+
+  const cacheDirSet = new Set(cacheDirs.map((d) => path.resolve(d)));
+
+  const defaultSupportDirs = (targets.appSupportDirs || []).filter(
+    (d) => d && fs.existsSync(d) && !cacheDirSet.has(path.resolve(d))
+  );
+  const supportDirs = Array.isArray(opts.supportDirs)
+    ? opts.supportDirs.filter((d) => d && fs.existsSync(d) && !cacheDirSet.has(path.resolve(d)))
+    : defaultSupportDirs;
+
+  const containersDir = opts.containersDir !== undefined
+    ? opts.containersDir
+    : (process.platform === 'darwin' ? path.join(home, 'Library', 'Containers') : null);
+
+  // Performans: cache ve support dizin listelerini bir kez oku
+  const cacheDirEntries = [];
+  for (const dir of cacheDirs) {
+    try {
+      cacheDirEntries.push({ dir, names: await fsp.readdir(dir) });
+    } catch {
+      // Erişim yok
+    }
+  }
+  const supportDirEntries = [];
+  for (const dir of supportDirs) {
+    try {
+      supportDirEntries.push({ dir, names: await fsp.readdir(dir) });
+    } catch {
+      // Erişim yok
+    }
+  }
+
   const apps = [];
   const seenNames = new Set();
 
   for (const appsDir of appDirs) {
     try {
       const entries = await fsp.readdir(appsDir, { withFileTypes: true });
-      for (const e of entries.slice(0, 120)) {
-        if (process.platform === 'darwin' && !e.name.endsWith('.app')) continue;
-        if (process.platform === 'win32' && !e.isDirectory()) continue;
+      for (const e of entries.slice(0, 150)) {
+        if (!opts.appDirs && process.platform === 'darwin' && !e.name.endsWith('.app')) continue;
+        if (opts.appDirs && !e.name.endsWith('.app') && !e.isDirectory()) continue;
+        if (!opts.appDirs && process.platform === 'win32' && !e.isDirectory()) continue;
+
         const appPath = path.join(appsDir, e.name);
         const baseName = e.name.replace(/\.app$/i, '');
         const key = baseName.toLowerCase();
         if (seenNames.has(key)) continue;
         seenNames.add(key);
 
-        const m = await measurePath(appPath, { maxDepth: 2, maxEntries: 400 });
+        const m = await measurePath(appPath, {
+          maxDepth: opts.appMaxDepth ?? 8,
+          maxEntries: opts.appMaxEntries ?? 15000,
+        });
 
-        // İlişkili kalıntı klasörlerini bul (Application Support / Caches / Preferences / AppData)
-        const leftovers = [];
+        const cacheItems = [];
+        const supportItems = [];
+        const seenRelated = new Set();
         const needle = baseName.toLowerCase().replace(/\s+/g, '');
-        const bundleId = process.platform === 'darwin' ? await readBundleId(appPath) : null;
-        if (needle.length >= 3) {
-          for (const supDir of targets.appSupportDirs || []) {
-            if (!fs.existsSync(supDir)) continue;
-            try {
-              const supEntries = await fsp.readdir(supDir);
-              for (const se of supEntries) {
-                if (se.startsWith('com.apple.')) continue;
-                if (matchesAppLeftover(se, baseName, bundleId)) {
-                  const lPath = path.join(supDir, se);
-                  const lm = await measurePath(lPath, { maxDepth: 2, maxEntries: 200 });
-                  leftovers.push({ name: se, path: lPath, bytes: lm.bytes });
-                }
+        const bundleId = (process.platform === 'darwin' && e.name.endsWith('.app'))
+          ? await readBundleId(appPath)
+          : null;
+
+        if (needle.length >= 2 || bundleId) {
+          // 1. Doğrudan Caches dizinlerinden eşleşen uygulama önbellekleri
+          for (const { dir, names } of cacheDirEntries) {
+            for (const se of names) {
+              if (se.startsWith('com.apple.') && !(bundleId && bundleId.toLowerCase().startsWith('com.apple.'))) continue;
+              if (matchesAppLeftover(se, baseName, bundleId)) {
+                const cPath = path.resolve(dir, se);
+                if (seenRelated.has(cPath)) continue;
+                seenRelated.add(cPath);
+                const cm = await measurePath(cPath, { maxDepth: 6, maxEntries: 5000 });
+                cacheItems.push({ name: se, path: cPath, bytes: cm.bytes, kind: 'cache' });
               }
-            } catch {
-              // Erişim yok
+            }
+          }
+
+          // 2. macOS Sandbox Container önbelleği (~/Library/Containers/<bundleId>/Data/Library/Caches)
+          if (containersDir && bundleId && fs.existsSync(containersDir)) {
+            const containerCache = path.resolve(containersDir, bundleId, 'Data', 'Library', 'Caches');
+            if (fs.existsSync(containerCache) && !seenRelated.has(containerCache)) {
+              seenRelated.add(containerCache);
+              const cm = await measurePath(containerCache, { maxDepth: 6, maxEntries: 5000 });
+              if (cm.bytes > 0) {
+                cacheItems.push({ name: `${bundleId} (Container Cache)`, path: containerCache, bytes: cm.bytes, kind: 'cache' });
+              }
+            }
+          }
+
+          // 3. Diğer destek/tercih/kalıntı klasörleri (içlerindeki Cache/Caches alt klasörleri cacheBytes'a ayrılır)
+          for (const { dir, names } of supportDirEntries) {
+            for (const se of names) {
+              if (se.startsWith('com.apple.')) continue;
+              if (matchesAppLeftover(se, baseName, bundleId)) {
+                const lPath = path.resolve(dir, se);
+                if (seenRelated.has(lPath)) continue;
+                seenRelated.add(lPath);
+
+                // Altında "Cache" / "Caches" / "Code Cache" / "GPUCache" klasörleri varsa cache olarak ayır
+                const subCacheExcludes = [];
+                try {
+                  const lst = await fsp.lstat(lPath);
+                  if (lst.isDirectory()) {
+                    const subEntries = await fsp.readdir(lPath, { withFileTypes: true });
+                    for (const sub of subEntries) {
+                      if (sub.isDirectory() && /^(cache|caches|code cache|gpucache|dawncache|shader\s?cache)$/i.test(sub.name)) {
+                        const subCachePath = path.resolve(lPath, sub.name);
+                        if (!seenRelated.has(subCachePath)) {
+                          seenRelated.add(subCachePath);
+                          subCacheExcludes.push(subCachePath);
+                          const scm = await measurePath(subCachePath, { maxDepth: 5, maxEntries: 3000 });
+                          if (scm.bytes > 0) {
+                            cacheItems.push({ name: `${se}/${sub.name}`, path: subCachePath, bytes: scm.bytes, kind: 'cache' });
+                          }
+                        }
+                      }
+                    }
+                  }
+                } catch {
+                  // Alt klasör okunamadı
+                }
+
+                const lm = await measurePath(lPath, {
+                  maxDepth: 5,
+                  maxEntries: 3000,
+                  excludePaths: subCacheExcludes,
+                });
+                supportItems.push({ name: se, path: lPath, bytes: lm.bytes, kind: 'support' });
+              }
             }
           }
         }
 
-        const leftoverBytes = leftovers.reduce((acc, x) => acc + x.bytes, 0);
+        const appBytes = m.bytes;
+        const cacheBytes = cacheItems.reduce((acc, x) => acc + x.bytes, 0);
+        const supportBytes = supportItems.reduce((acc, x) => acc + x.bytes, 0);
+        const leftoverBytes = cacheBytes + supportBytes;
+        const totalBytes = appBytes + leftoverBytes;
+        const leftovers = [...cacheItems, ...supportItems].sort((a, b) => b.bytes - a.bytes);
+
         apps.push({
           name: baseName,
+          bundleId,
           path: appPath,
-          bytes: m.bytes,
+          bytes: appBytes,
+          appBytes,
+          cacheBytes,
+          supportBytes,
           leftoverBytes,
-          leftovers: leftovers.slice(0, 12),
+          totalBytes,
+          cachePaths: cacheItems.sort((a, b) => b.bytes - a.bytes).slice(0, 12),
+          leftovers: leftovers.slice(0, 16),
         });
       }
     } catch {
@@ -329,9 +597,11 @@ export async function scanApps() {
     }
   }
 
-  apps.sort((a, b) => (b.bytes + b.leftoverBytes) - (a.bytes + a.leftoverBytes));
-  const totalBytes = apps.reduce((acc, a) => acc + a.bytes + a.leftoverBytes, 0);
-  return { apps, totalBytes };
+  apps.sort((a, b) => b.totalBytes - a.totalBytes);
+  const totalAppBytes = apps.reduce((acc, a) => acc + a.appBytes, 0);
+  const totalCacheBytes = apps.reduce((acc, a) => acc + a.cacheBytes, 0);
+  const totalBytes = apps.reduce((acc, a) => acc + a.totalBytes, 0);
+  return { apps, totalBytes, totalAppBytes, totalCacheBytes };
 }
 
 /** Daha önce silinmiş uygulamaların geride bıraktığı yetim atıkları (Orphaned Leftovers) tarar. */
@@ -488,45 +758,88 @@ async function readBundleId(appPath) {
   }
 }
 
-/** Space Lens (Alan Merceği) — DaisyDisk + CleanMyMac tarzı interaktif görsel harita verisi. */
-export async function scanSpaceLens(targetDir = null) {
+/**
+ * Madde 6: Space Lens (Alan Merceği) — Kesin toplamlı, derinlik/öğe kırpmasız disk haritası.
+ * - Önceki 60 öğe / maxDepth:4 / maxEntries:1200 erken kesme hataları giderildi.
+ * - Hardlinkler paylaşılan seenInodes ile tek kez sayılır.
+ * - Alt klasör ve gizli dosya toplamları üst klasöre eksiksiz yansır.
+ */
+export async function scanSpaceLens(targetDir = null, opts = {}) {
   const root = targetDir && fs.existsSync(targetDir) ? path.resolve(targetDir) : os.homedir();
+  const maxDepth = opts.maxDepth ?? 64;
+  const maxEntries = opts.maxEntries ?? 250000;
+  const limit = opts.limit ?? 50;
+  const seenInodes = new Set();
+
   const entries = [];
   let totalBytes = 0;
+  let totalLogicalBytes = 0;
+  let totalCloudBytes = 0;
+  let totalFileCount = 0;
+  let anyTruncated = false;
 
   try {
     const list = await fsp.readdir(root, { withFileTypes: true });
-    for (const e of list.slice(0, 60)) {
+    for (const e of list) {
       if (e.isSymbolicLink()) continue;
       const fullPath = path.join(root, e.name);
-      const m = await measurePath(fullPath, { maxDepth: 4, maxEntries: 1200 });
-      if (m.bytes === 0 && m.cloudBytes === 0) continue;
+      const m = await measurePath(fullPath, { maxDepth, maxEntries, seenInodes });
+      if (m.truncated) anyTruncated = true;
+      if (m.bytes === 0 && m.cloudBytes === 0 && !e.isDirectory()) continue;
+      if (m.bytes === 0 && m.cloudBytes === 0 && m.fileCount === 0) continue;
+
       totalBytes += m.bytes;
+      totalLogicalBytes += m.logicalBytes;
+      totalCloudBytes += m.cloudBytes;
+      totalFileCount += m.fileCount;
       entries.push({
         name: e.name,
         path: fullPath,
         isDir: e.isDirectory(),
         bytes: m.bytes,
+        logicalBytes: m.logicalBytes,
         cloudBytes: m.cloudBytes,
         cloudOnly: m.bytes === 0 && m.cloudBytes > 0, // F-02: buluttaki öğe sepete eklenemez
         fileCount: m.fileCount,
+        truncated: m.truncated,
       });
     }
   } catch (err) {
-    return { path: root, parent: path.dirname(root), totalBytes: 0, entries: [], error: err.message };
+    return {
+      path: root,
+      parent: path.dirname(root) !== root ? path.dirname(root) : null,
+      totalBytes: 0,
+      totalLogicalBytes: 0,
+      totalCloudBytes: 0,
+      totalFileCount: 0,
+      otherBytes: 0,
+      otherCount: 0,
+      truncated: false,
+      entries: [],
+      error: err.message,
+    };
   }
 
-  entries.sort((a, b) => b.bytes - a.bytes);
-  const top = entries.slice(0, 30).map((item) => ({
+  entries.sort((a, b) => b.bytes - a.bytes || b.cloudBytes - a.cloudBytes || a.name.localeCompare(b.name));
+  const visible = entries.slice(0, limit).map((item) => ({
     ...item,
     percent: totalBytes > 0 ? Number(((item.bytes / totalBytes) * 100).toFixed(1)) : 0,
   }));
+  const rest = entries.slice(limit);
+  const otherBytes = rest.reduce((acc, x) => acc + x.bytes, 0);
 
   return {
     path: root,
     parent: path.dirname(root) !== root ? path.dirname(root) : null,
     totalBytes,
-    entries: top,
+    totalLogicalBytes,
+    totalCloudBytes,
+    totalFileCount,
+    totalEntriesCount: entries.length,
+    otherBytes,
+    otherCount: rest.length,
+    truncated: anyTruncated,
+    entries: visible,
   };
 }
 

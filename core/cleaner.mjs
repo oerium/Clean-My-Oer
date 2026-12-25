@@ -15,7 +15,7 @@ import platform from './platform/index.mjs';
 import { isPathProtectedForDeletion, findProtectedInside, isProtectedExtension } from './security.mjs';
 import { loadSettings } from './settings.mjs';
 import { writeLog } from './logger.mjs';
-import { measurePath } from './scanners.mjs';
+import { measurePath, isAdobeProtectedEntry } from './scanners.mjs';
 
 /** Verilen yolun kendisi değil içeriği temizlenmesi gereken bir önbellek/log ana klasörü olup olmadığını kontrol eder. */
 function isContainerTargetDir(absPath) {
@@ -435,8 +435,81 @@ function compareSemver(a, b) {
   return 0;
 }
 
+/**
+ * Madde 8: Adobe önbelleklerini temizler; bir klasör içinde .prproj/.aep/.psd/.ai/preset/medya
+ * bulunursa klasörün kendisi asla silinmez, yalnızca güvenli önbellek dosyaları temizlenir.
+ */
+export async function cleanAdobeCaches(paths = [], options = {}) {
+  const settings = loadSettings();
+  const safeFiles = [];
+  const skipped = [];
+
+  async function collectSafe(targetPath, depth = 0) {
+    if (depth > 16) return;
+    const abs = path.resolve(targetPath);
+    const guard = isPathProtectedForDeletion(abs, settings.whitelist);
+    if (guard.protected) {
+      skipped.push({ path: abs, reason: guard.reason });
+      return;
+    }
+    let st;
+    try {
+      st = await fsp.lstat(abs);
+    } catch {
+      skipped.push({ path: abs, reason: 'Dosya veya klasör bulunamadı' });
+      return;
+    }
+    if (st.isSymbolicLink()) return;
+    if (st.isDirectory()) {
+      if (isAdobeProtectedEntry(abs, true)) {
+        skipped.push({ path: abs, reason: `Korunan Adobe klasörü (${path.basename(abs)})` });
+        return;
+      }
+      let entries;
+      try {
+        entries = await fsp.readdir(abs, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        await collectSafe(path.join(abs, e.name), depth + 1);
+      }
+      return;
+    }
+    if (st.isFile()) {
+      if (isAdobeProtectedEntry(abs, false)) {
+        skipped.push({ path: abs, reason: `Korunan Adobe proje/medya dosyası (${path.extname(abs)})` });
+        return;
+      }
+      safeFiles.push(abs);
+    }
+  }
+
+  for (const p of paths || []) {
+    if (typeof p === 'string' && p.trim()) {
+      await collectSafe(p, 0);
+    }
+  }
+
+  const res = await cleanPaths(safeFiles, options);
+  res.skipped.push(...skipped);
+  res.skippedCount = res.skipped.length;
+  return res;
+}
+
 /** GitHub Releases API (/releases/latest) üzerinden sürüm ve platform paketini kontrol eder. */
 export async function checkGitHubUpdate(currentVersion, githubRepo = 'oerium/Clean-My-Oer') {
+  if (process.env.OER_MAC25_ISOLATED === '1') {
+    return {
+      currentVersion,
+      latestVersion: currentVersion,
+      hasUpdate: false,
+      updateAvailable: false,
+      isolated: true,
+      releaseUrl: `https://github.com/${githubRepo}/releases`,
+      status: 'İzole Mac25 test kipi (canlı OTA kapalı)',
+    };
+  }
   try {
     const { text } = await httpsFetch(`https://api.github.com/repos/${githubRepo}/releases/latest`);
     const json = JSON.parse(text);
@@ -456,6 +529,8 @@ export async function checkGitHubUpdate(currentVersion, githubRepo = 'oerium/Cle
       currentVersion,
       latestVersion: latest,
       hasUpdate,
+      updateAvailable: hasUpdate,
+      isolated: false,
       releaseUrl: json.html_url || `https://github.com/${githubRepo}/releases`,
       assetName: picked?.name || null,
       assetUrl: picked?.browser_download_url || null,
@@ -468,6 +543,8 @@ export async function checkGitHubUpdate(currentVersion, githubRepo = 'oerium/Cle
       currentVersion,
       latestVersion: currentVersion,
       hasUpdate: false,
+      updateAvailable: false,
+      isolated: false,
       releaseUrl: `https://github.com/${githubRepo}/releases`,
       status: err.message === 'HTTP 404' ? 'İlk GitHub yayını bekleniyor' : 'Çevrimdışı (yerel mod)',
     };
@@ -481,6 +558,9 @@ export async function checkGitHubUpdate(currentVersion, githubRepo = 'oerium/Cle
  * Arayüzden kurulum isteği gelirse kabuğa bırakılır.
  */
 export async function installGitHubUpdate(currentVersion, githubRepo = 'oerium/Clean-My-Oer') {
+  if (process.env.OER_MAC25_ISOLATED === '1') {
+    return { ok: false, isolated: true, message: 'İzole Mac25 test kipinde canlı OTA güncelleme devre dışıdır.' };
+  }
   const info = await checkGitHubUpdate(currentVersion, githubRepo);
   if (!info.hasUpdate) return { ok: false, message: 'Uygulama zaten en güncel sürümde.' };
   return {

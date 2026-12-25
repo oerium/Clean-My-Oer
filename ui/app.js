@@ -5,19 +5,47 @@
  * - 6 tasarım teması + Canlı Renk Stüdyosu + Sunburst Alan Merceği + Collector Sepeti.
  */
 
-import { THEME_PRESETS, applyThemeToDocument } from './themes.js';
+import { THEME_PRESETS, ACCENT_SWATCHES, applyThemeToDocument } from './themes.js';
 import {studio} from './studio.js';
 import { I18N } from './i18n.js';
 import { TR_EN, TR_EN_PATTERNS } from './i18n-en.js';
 
 const state = {
-  meta: { name: 'Clean My OER', version: '...', build: 0, platform: 'macos' },
+  meta: { name: 'Clean My OER', version: '...', build: 0, platform: 'macos', isolated: false },
   settings: null,
   currentView: 'smart',
   collector: [],
   shredQueue: [],
   smartData: null,
+  updateInfo: { hasUpdate: false, updateAvailable: false },
 };
+
+/** Madde 2: Üst çubuktaki Güncelle butonunu yalnızca yeni sürüm varsa gösterir. */
+function syncQuickUpdateButton(info) {
+  state.updateInfo = info || { hasUpdate: false, updateAvailable: false };
+  const btn = document.getElementById('quick-update');
+  if (!btn) return;
+  const available = Boolean(info && (info.updateAvailable === true || info.hasUpdate === true)) && !info?.isolated && !state.meta?.isolated;
+  btn.hidden = !available;
+  if (available) {
+    const ver = info.latestVersion ? ` v${info.latestVersion}` : '';
+    btn.textContent = `↻ Güncelle${ver}`;
+    btn.title = info.status || `Yeni sürüm mevcut${ver}`;
+  }
+}
+
+async function checkAndSyncTopbarUpdate() {
+  if (state.meta?.isolated) {
+    syncQuickUpdateButton({ hasUpdate: false, updateAvailable: false, isolated: true });
+    return;
+  }
+  try {
+    const info = await api('GET /api/update/check');
+    syncQuickUpdateButton(info);
+  } catch {
+    syncQuickUpdateButton({ hasUpdate: false, updateAvailable: false });
+  }
+}
 
 // Sayfa açılışında URL'deki ?token= parametresini adres çubuğundan temizle
 (function stripTokenFromUrl() {
@@ -313,24 +341,24 @@ async function loadSmartCare() {
       </div>
 
       <div class="grid-4">
-        <div class="card">
+        <div class="card card-interactive" data-goto="spacelens" title="Alan Merceğini aç">
           <div class="card-title">Disk Kullanımı</div>
           <div class="metric-big">${data.stats.diskPercent}%</div>
-          <div class="metric-sub">${formatBytes(data.stats.diskFree)} boş alan</div>
+          <div class="metric-sub">${formatBytes(data.stats.diskFree)} boş alan · Alan Merceği →</div>
           <div class="progress-track"><div class="progress-fill" style="width:${data.stats.diskPercent}%"></div></div>
         </div>
-        <div class="card">
+        <div class="card card-interactive" data-goto="energy" title="Enerji ve CPU yükünü gör">
           <div class="card-title">Bellek (RAM)</div>
           <div class="metric-big">${data.stats.memPercent}%</div>
           <div class="metric-sub">${formatBytes(data.stats.memUsed)} / ${formatBytes(data.stats.memTotal)}</div>
           <div class="progress-track"><div class="progress-fill" style="width:${data.stats.memPercent}%"></div></div>
         </div>
-        <div class="card">
+        <div class="card card-interactive" data-goto="creative" title="Kurgu ve Adobe önbelleklerini aç">
           <div class="card-title">Sistem &amp; Kurgu Önbelleği</div>
           <div class="metric-big">${formatBytes(data.pillars.junk.totalBytes + data.pillars.creative.totalBytes)}</div>
-          <div class="metric-sub">${data.pillars.junk.count + data.pillars.creative.count} aktif önbellek grubu</div>
+          <div class="metric-sub">${data.pillars.junk.count + data.pillars.creative.count} aktif önbellek grubu →</div>
         </div>
-        <div class="card">
+        <div class="card card-interactive" data-goto="security" title="Güvenlik Kalkanını aç">
           <div class="card-title">Güvenlik Kalkanı</div>
           <div class="metric-big">${data.pillars.security.score}/100</div>
           <div class="metric-sub">${data.pillars.security.threatCount === 0 ? 'Şüpheli tehdit yok' : `${data.pillars.security.threatCount} şüpheli öğe`}</div>
@@ -341,7 +369,8 @@ async function loadSmartCare() {
         <div class="card">
           <div class="card-title">Hızlı Modüller</div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
-            <button class="btn btn-sm" data-goto="creative">▶ Kurgu &amp; Render (${formatBytes(data.pillars.creative.totalBytes)})</button>
+            <button class="btn btn-sm" data-goto="creative">▶ Adobe &amp; Kurgu (${formatBytes(data.pillars.creative.totalBytes)})</button>
+            <button class="btn btn-sm" data-goto="apps">◰ Uygulama &amp; Cache Boyutları</button>
             <button class="btn btn-sm" data-goto="clutter">◫ İndirme &amp; Arşiv (${formatBytes(data.pillars.clutter.totalBytes)})</button>
             <button class="btn btn-sm" data-goto="spacelens">◎ Alan Merceği (Sunburst)</button>
             <button class="btn btn-sm" data-goto="large">❐ Büyük &amp; Kopya Dosyalar</button>
@@ -390,64 +419,149 @@ async function loadCategoryView(category, title, desc) {
   const root = document.getElementById('view-root');
   renderLoading(root, `${title} taranıyor...`);
   try {
-    const data = await api(`GET /api/scan/${category}`);
+    const [data, adobeData] = await Promise.all([
+      api(`GET /api/scan/${category}`),
+      category === 'creative' ? api('GET /api/scan/adobe').catch(() => null) : Promise.resolve(null),
+    ]);
     const items = data.items || [];
 
     root.innerHTML = `
-      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;">
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:12px;flex-wrap:wrap;">
         <div>
           <h2 style="margin:0 0 4px 0;font-size:18px;">${escapeHtml(title)}</h2>
-          <div style="color:var(--muted);font-size:13px;">${escapeHtml(desc)} — Toplam: <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong></div>
+          <div style="color:var(--muted);font-size:13px;">${escapeHtml(desc)} — Toplam: <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong> (${items.length} grup)</div>
         </div>
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${category === 'creative' && adobeData && adobeData.totalBytes > 0
+            ? `<button class="btn btn-sm" id="btn-clean-adobe-safe">▶ Adobe Önbelleklerini Güvenle Temizle (${formatBytes(adobeData.totalBytes)})</button>`
+            : ''}
           <button class="btn" id="btn-cat-rescan">↻ Yenile</button>
           <button class="btn btn-primary" id="btn-cat-clean" ${items.length === 0 ? 'disabled' : ''}>Seçilenleri Temizle</button>
         </div>
       </div>
+
+      ${items.length > 0 ? `
+        <div class="toolbar-row">
+          <div class="toolbar-group">
+            <input type="search" class="search-input" id="cat-search" placeholder="Önbellek veya yol ara..." />
+            <button class="chip active" id="chip-all" data-filter="all">Tümü (${items.length})</button>
+            <button class="chip" id="chip-safe" data-filter="safe">Yalnızca Güvenli</button>
+            <button class="btn btn-sm" id="btn-select-all">Tümünü Seç</button>
+            <button class="btn btn-sm" id="btn-select-none">Seçimi Temizle</button>
+          </div>
+          <div class="selection-summary" id="cat-sel-summary">Seçili: <strong>0 öğe · 0 B</strong></div>
+        </div>
+      ` : ''}
+
       <div class="item-list" id="cat-list">
         ${items.length === 0
           ? '<div class="card" style="color:var(--muted);text-align:center;">Temizlenecek kalıntı bulunamadı. Sistem tertemiz!</div>'
           : items.map((it) => `
-              <label class="item-row">
-                <div class="item-left">
-                  <input type="checkbox" class="cat-check" data-path="${escapeHtml(it.path)}" data-bytes="${it.bytes}" ${it.safe && !it.protected ? 'checked' : ''} ${it.protected ? 'disabled' : ''} />
-                  <div style="min-width:0;">
-                    <div class="item-name">${escapeHtml(it.name)} ${it.protected ? '<span class="pill">Korunuyor</span>' : ''}</div>
-                    <div class="item-path">${escapeHtml(it.path)} (${it.fileCount} dosya)</div>
+              <div class="cat-entry" data-name="${escapeHtml((it.name + ' ' + it.path).toLowerCase())}" data-safe="${it.safe && !it.protected ? '1' : '0'}">
+                <label class="item-row">
+                  <div class="item-left">
+                    <input type="checkbox" class="cat-check" data-path="${escapeHtml(it.path)}" data-bytes="${it.bytes}" ${it.safe && !it.protected ? 'checked' : ''} ${it.protected ? 'disabled' : ''} />
+                    <div style="min-width:0;">
+                      <div class="item-name">${escapeHtml(it.name)} ${it.protected ? '<span class="pill">Korunuyor</span>' : ''}</div>
+                      <div class="item-path">${escapeHtml(it.path)} (${it.fileCount} dosya)</div>
+                    </div>
                   </div>
-                </div>
-                <div class="item-size">${formatBytes(it.bytes)}</div>
-              </label>
-              ${!it.protected && (it.children || []).length > 0 ? `
-                <details class="cat-children" style="margin:-4px 0 8px 34px;">
-                  <summary style="cursor:pointer;font-size:12px;color:var(--muted);">Alt öğeleri tek tek seç (${it.children.length})</summary>
-                  ${it.children.map((ch) => `
-                    <label class="item-row" style="padding:6px 10px;">
-                      <div class="item-left">
-                        <input type="checkbox" class="cat-child" data-parent="${escapeHtml(it.path)}" data-path="${escapeHtml(ch.path)}" data-bytes="${ch.bytes}" />
-                        <div style="min-width:0;">
-                          <div class="item-name" style="font-size:12.5px;">${ch.isDir ? '📁' : '📄'} ${escapeHtml(ch.name)}</div>
+                  <div class="item-size">${formatBytes(it.bytes)}</div>
+                </label>
+                ${!it.protected && (it.children || []).length > 0 ? `
+                  <details class="cat-children" style="margin:4px 0 8px 34px;">
+                    <summary style="cursor:pointer;font-size:12px;color:var(--muted);">Alt öğeleri tek tek seç (${it.children.length})</summary>
+                    ${it.children.map((ch) => `
+                      <label class="item-row" style="padding:6px 10px;margin-top:4px;">
+                        <div class="item-left">
+                          <input type="checkbox" class="cat-child" data-parent="${escapeHtml(it.path)}" data-path="${escapeHtml(ch.path)}" data-bytes="${ch.bytes}" />
+                          <div style="min-width:0;">
+                            <div class="item-name" style="font-size:12.5px;">${ch.isDir ? '📁' : '📄'} ${escapeHtml(ch.name)}</div>
+                          </div>
                         </div>
-                      </div>
-                      <div class="item-size" style="font-size:12px;">${formatBytes(ch.bytes)}</div>
-                    </label>
-                  `).join('')}
-                </details>` : ''}
+                        <div class="item-size" style="font-size:12px;">${formatBytes(ch.bytes)}</div>
+                      </label>
+                    `).join('')}
+                  </details>` : ''}
+              </div>
             `).join('')}
       </div>
     `;
 
-    root.querySelector('#btn-cat-rescan')?.addEventListener('click', () => loadCategoryView(category, title, desc));
-    root.querySelector('#btn-cat-clean')?.addEventListener('click', () => {
+    const collectSelected = () => {
       const checked = Array.from(root.querySelectorAll('.cat-check:checked')).map((el) => ({
         path: el.dataset.path,
         bytes: Number(el.dataset.bytes || 0),
       }));
-      // F-19: Ana öğesi seçilmemiş alt öğeler tek tek eklenir
       const parentSet = new Set(checked.map((c) => c.path));
       for (const el of root.querySelectorAll('.cat-child:checked')) {
         if (!parentSet.has(el.dataset.parent)) checked.push({ path: el.dataset.path, bytes: Number(el.dataset.bytes || 0) });
       }
+      return checked;
+    };
+
+    const updateSelectionSummary = () => {
+      const sel = collectSelected();
+      const total = sel.reduce((acc, x) => acc + x.bytes, 0);
+      const sumEl = root.querySelector('#cat-sel-summary');
+      if (sumEl) sumEl.innerHTML = `Seçili: <strong>${sel.length} öğe · ${formatBytes(total)}</strong>`;
+    };
+    updateSelectionSummary();
+
+    let activeFilter = 'all';
+    const applyFilter = () => {
+      const q = (root.querySelector('#cat-search')?.value || '').trim().toLowerCase();
+      root.querySelectorAll('.cat-entry').forEach((row) => {
+        const matchText = !q || row.dataset.name.includes(q);
+        const matchSafe = activeFilter !== 'safe' || row.dataset.safe === '1';
+        row.style.display = (matchText && matchSafe) ? '' : 'none';
+      });
+    };
+
+    root.querySelector('#cat-search')?.addEventListener('input', applyFilter);
+    root.querySelectorAll('.chip[data-filter]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        activeFilter = chip.dataset.filter;
+        root.querySelectorAll('.chip[data-filter]').forEach((c) => c.classList.toggle('active', c === chip));
+        applyFilter();
+      });
+    });
+    root.querySelector('#btn-select-all')?.addEventListener('click', () => {
+      root.querySelectorAll('.cat-entry').forEach((row) => {
+        if (row.style.display === 'none') return;
+        const chk = row.querySelector('.cat-check');
+        if (chk && !chk.disabled) chk.checked = true;
+      });
+      updateSelectionSummary();
+    });
+    root.querySelector('#btn-select-none')?.addEventListener('click', () => {
+      root.querySelectorAll('.cat-check, .cat-child').forEach((chk) => { chk.checked = false; });
+      updateSelectionSummary();
+    });
+    root.querySelectorAll('.cat-check, .cat-child').forEach((chk) => {
+      chk.addEventListener('change', updateSelectionSummary);
+    });
+
+    root.querySelector('#btn-clean-adobe-safe')?.addEventListener('click', () => {
+      const adobeItems = (adobeData?.items || []).map((it) => ({ path: it.path, bytes: it.bytes }));
+      if (!adobeItems.length) return;
+      openConfirmModal({
+        title: 'Adobe Önbelleklerini Güvenle Temizle',
+        description: `${adobeItems.length} Adobe önbellek konumu taranarak yalnızca önbellek dosyaları temizlenecek; .prproj, .aep, .psd, .ai, preset ve kaynak medyalar korunacaktır.`,
+        items: adobeItems,
+        confirmLabel: 'Adobe Önbelleklerini Temizle',
+        onConfirm: async () => {
+          const res = await api('POST /api/clean/adobe', { paths: adobeItems.map((x) => x.path) });
+          const skipNote = res.skippedCount > 0 ? ` (${res.skippedCount} korunan/kilitli öğe korundu)` : '';
+          showToast(`${res.cleanedCount} Adobe önbellek öğesi temizlendi (${formatBytes(res.freedBytes)})${skipNote}.`);
+          await loadCategoryView(category, title, desc);
+        },
+      });
+    });
+
+    root.querySelector('#btn-cat-rescan')?.addEventListener('click', () => loadCategoryView(category, title, desc));
+    root.querySelector('#btn-cat-clean')?.addEventListener('click', () => {
+      const checked = collectSelected();
       if (checked.length === 0) {
         showToast('Önce en az bir öğe seçin.', 'warn');
         return;
@@ -457,7 +571,8 @@ async function loadCategoryView(category, title, desc) {
         description: `Seçili ${checked.length} klasör/öğe işlenecek.`,
         items: checked,
         onConfirm: async () => {
-          const res = await api('POST /api/clean', { paths: checked.map((c) => c.path) });
+          const endpoint = category === 'creative' ? 'POST /api/clean/adobe' : 'POST /api/clean';
+          const res = await api(endpoint, { paths: checked.map((c) => c.path) });
           if (!res.dryRun && res.cleanedCount === 0 && res.skippedCount > 0) {
             showToast(`Temizlenemedi (${res.skippedCount} atlandı): ${res.skipped?.[0]?.reason || 'Dosya kullanımda'}`, 'warn');
           } else {
@@ -774,63 +889,163 @@ async function loadApps(tab = 'installed') {
     }
 
     const data = await api('GET /api/scan/apps');
-    const apps = data.apps || [];
+    const allApps = data.apps || [];
+    const totalAppBytes = data.totalAppBytes ?? allApps.reduce((s, a) => s + (a.appBytes ?? a.bytes ?? 0), 0);
+    const totalCacheBytes = data.totalCacheBytes ?? allApps.reduce((s, a) => s + (a.cacheBytes ?? 0), 0);
+    const grandTotalBytes = data.totalBytes ?? allApps.reduce((s, a) => s + (a.totalBytes ?? (a.bytes + a.leftoverBytes)), 0);
+
     root.innerHTML = `
-      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:12px;flex-wrap:wrap;">
         <div>
-          <h2 style="margin:0 0 4px 0;font-size:18px;">Uygulama Kaldırıcı (Derin Kalıntı Avcısı)</h2>
-          <div style="color:var(--muted);font-size:13px;">Kurulu uygulamaları kalıntılarıyla kaldırın veya daha önce silinen uygulamaların bıraktığı yetim atıkları tarayın.</div>
+          <h2 style="margin:0 0 4px 0;font-size:18px;">Uygulama Kaldırıcı &amp; Cache Analizi</h2>
+          <div style="color:var(--muted);font-size:13px;">Her programın uygulama paketi, önbellek (cache) ve toplam disk alanını ayrı ayrı görün, sıralayın veya yalnızca önbelleğini temizleyin.</div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-sm btn-primary" id="tab-installed">Kurulu Uygulamalar</button>
           <button class="btn btn-sm" id="tab-leftovers">Silinmiş Uygulama Atıkları</button>
         </div>
       </div>
-      <div class="item-list">
-        ${apps.length === 0
-          ? '<div class="card" style="color:var(--muted);text-align:center;">Uygulama listelenemedi.</div>'
-          : apps.map((a, idx) => `
-              <div class="item-row">
-                <div style="min-width:0;">
-                  <div class="item-name">${escapeHtml(a.name)} <span class="pill">${a.leftovers.length} kalıntı</span></div>
-                  <div class="item-path">${escapeHtml(a.path)}</div>
-                </div>
-                <div style="display:flex;align-items:center;gap:10px;">
-                  <div class="item-size">${formatBytes(a.bytes + a.leftoverBytes)}</div>
-                  <button class="btn btn-sm btn-danger app-uninst" data-idx="${idx}">Kaldır</button>
-                </div>
-              </div>
-            `).join('')}
+
+      <div class="grid-4">
+        <div class="card">
+          <div class="card-title">Kurulu Program</div>
+          <div class="metric-big">${allApps.length}</div>
+          <div class="metric-sub">Tespit edilen uygulama</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Uygulama Paketleri</div>
+          <div class="metric-big">${formatBytes(totalAppBytes)}</div>
+          <div class="metric-sub">Ana kurulum boyutu</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Toplam Cache Belleği</div>
+          <div class="metric-big" style="color:var(--warn);">${formatBytes(totalCacheBytes)}</div>
+          <div class="metric-sub">İlişkili önbellek klasörleri</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Genel Toplam Alan</div>
+          <div class="metric-big" style="color:var(--accent);">${formatBytes(grandTotalBytes)}</div>
+          <div class="metric-sub">Paket + Cache + Destek</div>
+        </div>
       </div>
+
+      <div class="toolbar-row">
+        <div class="toolbar-group">
+          <input type="search" class="search-input" id="apps-search" placeholder="Program adı veya Bundle ID ara..." />
+        </div>
+        <div class="toolbar-group">
+          <label style="font-size:12.5px;color:var(--muted);">Sırala:
+            <select class="select-input" id="apps-sort">
+              <option value="total">Toplam Alan (Büyükten Küçüğe)</option>
+              <option value="cache">Cache Belleği (Büyükten Küçüğe)</option>
+              <option value="app">Uygulama Boyutu (Büyükten Küçüğe)</option>
+              <option value="name">Ada Göre (A–Z)</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="item-list" id="apps-list"></div>
     `;
-    root.querySelector('#tab-installed')?.addEventListener('click', () => loadApps('installed'));
-    root.querySelector('#tab-leftovers')?.addEventListener('click', () => loadApps('leftovers'));
-    root.querySelectorAll('.app-uninst').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const app = apps[Number(btn.dataset.idx)];
-        if (!app) return;
-        const targets = [{ path: app.path, bytes: app.bytes }, ...app.leftovers];
-        openConfirmModal({
-          title: `${app.name} — Uygulama ve Kalıntıları Kaldır`,
-          description: `Uygulama paketi ve ilişkili ${app.leftovers.length} kalıntı klasörü Çöp Kutusuna taşınacak.`,
-          items: targets,
-          confirmLabel: 'Uygulamayı Kaldır',
-          onConfirm: async () => {
-            const res = await api('POST /api/clean', {
-              paths: targets.map((x) => x.path),
-              mode: 'trash',
-              allowAdminPrompt: true,
-            });
-            if (!res.dryRun && res.cleanedCount === 0 && res.skippedCount > 0) {
-              showToast(`${app.name} kaldırılamadı: ${res.skipped?.[0]?.reason || 'Yönetici izni gerekli'}`, 'warn');
-            } else {
-              showToast(`${app.name}: ${res.cleanedCount} öğe kaldırıldı (${formatBytes(res.freedBytes)}).`);
-            }
-            await loadApps('installed');
-          },
+
+    const listEl = root.querySelector('#apps-list');
+
+    const renderAppsList = () => {
+      const q = (root.querySelector('#apps-search')?.value || '').trim().toLowerCase();
+      const sortBy = root.querySelector('#apps-sort')?.value || 'total';
+      const filtered = allApps
+        .map((a, origIdx) => ({ ...a, _origIdx: origIdx }))
+        .filter((a) => !q || a.name.toLowerCase().includes(q) || (a.bundleId || '').toLowerCase().includes(q));
+
+      filtered.sort((a, b) => {
+        if (sortBy === 'cache') return (b.cacheBytes || 0) - (a.cacheBytes || 0);
+        if (sortBy === 'app') return (b.appBytes ?? b.bytes ?? 0) - (a.appBytes ?? a.bytes ?? 0);
+        if (sortBy === 'name') return a.name.localeCompare(b.name);
+        return (b.totalBytes ?? (b.bytes + b.leftoverBytes)) - (a.totalBytes ?? (a.bytes + a.leftoverBytes));
+      });
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = '<div class="card" style="color:var(--muted);text-align:center;">Eşleşen uygulama bulunamadı.</div>';
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((a) => {
+        const appBytes = a.appBytes ?? a.bytes ?? 0;
+        const cacheBytes = a.cacheBytes ?? 0;
+        const totalBytes = a.totalBytes ?? (appBytes + (a.leftoverBytes || 0));
+        return `
+          <div class="item-row" style="flex-wrap:wrap;">
+            <div style="min-width:0;flex:1;">
+              <div class="item-name">${escapeHtml(a.name)} <span class="pill">${a.leftovers.length} ilişkili öğe</span></div>
+              <div class="item-path">${escapeHtml(a.path)}${a.bundleId ? ` · ${escapeHtml(a.bundleId)}` : ''}</div>
+            </div>
+            <div class="app-metrics">
+              <span class="metric-badge" title="Uygulama paketi boyutu"><span class="metric-badge-label">Uygulama:</span> <span class="metric-badge-val">${formatBytes(appBytes)}</span></span>
+              <span class="metric-badge metric-badge-cache" title="İlişkili cache/önbellek boyutu"><span class="metric-badge-label">Cache:</span> <span class="metric-badge-val">${formatBytes(cacheBytes)}</span></span>
+              <span class="metric-badge metric-badge-total" title="Toplam kapladığı alan"><span class="metric-badge-label">Toplam:</span> <span class="metric-badge-val">${formatBytes(totalBytes)}</span></span>
+              ${cacheBytes > 0 && (a.cachePaths || []).length > 0
+                ? `<button class="btn btn-sm app-clean-cache" data-idx="${a._origIdx}">Cache Temizle</button>`
+                : ''}
+              <button class="btn btn-sm btn-danger app-uninst" data-idx="${a._origIdx}">Kaldır</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      listEl.querySelectorAll('.app-clean-cache').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const app = allApps[Number(btn.dataset.idx)];
+          if (!app || !(app.cachePaths || []).length) return;
+          openConfirmModal({
+            title: `${app.name} — Cache Belleğini Temizle`,
+            description: `Uygulamanın kendisine dokunulmadan yalnızca ilişkili ${app.cachePaths.length} önbellek klasörü Çöp Kutusuna taşınacak.`,
+            items: app.cachePaths,
+            confirmLabel: 'Cache Temizle',
+            onConfirm: async () => {
+              const res = await api('POST /api/clean', {
+                paths: app.cachePaths.map((x) => x.path),
+                mode: 'trash',
+              });
+              showToast(`${app.name} cache temizlendi: ${res.cleanedCount} öğe (${formatBytes(res.freedBytes)}).`);
+              await loadApps('installed');
+            },
+          });
         });
       });
-    });
+
+      listEl.querySelectorAll('.app-uninst').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const app = allApps[Number(btn.dataset.idx)];
+          if (!app) return;
+          const targets = [{ path: app.path, bytes: app.appBytes ?? app.bytes }, ...app.leftovers];
+          openConfirmModal({
+            title: `${app.name} — Uygulama ve Kalıntıları Kaldır`,
+            description: `Uygulama paketi ve ilişkili ${app.leftovers.length} kalıntı klasörü Çöp Kutusuna taşınacak.`,
+            items: targets,
+            confirmLabel: 'Uygulamayı Kaldır',
+            onConfirm: async () => {
+              const res = await api('POST /api/clean', {
+                paths: targets.map((x) => x.path),
+                mode: 'trash',
+                allowAdminPrompt: true,
+              });
+              if (!res.dryRun && res.cleanedCount === 0 && res.skippedCount > 0) {
+                showToast(`${app.name} kaldırılamadı: ${res.skipped?.[0]?.reason || 'Yönetici izni gerekli'}`, 'warn');
+              } else {
+                showToast(`${app.name}: ${res.cleanedCount} öğe kaldırıldı (${formatBytes(res.freedBytes)}).`);
+              }
+              await loadApps('installed');
+            },
+          });
+        });
+      });
+    };
+
+    renderAppsList();
+    root.querySelector('#apps-search')?.addEventListener('input', renderAppsList);
+    root.querySelector('#apps-sort')?.addEventListener('change', renderAppsList);
+    root.querySelector('#tab-installed')?.addEventListener('click', () => loadApps('installed'));
+    root.querySelector('#tab-leftovers')?.addEventListener('click', () => loadApps('leftovers'));
   } catch (err) {
     renderLoadError(root, err.message, () => loadApps(tab));
   }
@@ -936,10 +1151,12 @@ async function loadSpaceLens(dirPath = null) {
           ${entries.map((e, i) => `
             <div class="item-row">
               <div style="min-width:0;flex:1;">
-                <div style="display:flex;align-items:center;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <span style="width:10px;height:10px;border-radius:99px;background:${palette[i % palette.length]};flex-shrink:0;"></span>
                   <span class="item-name">${e.isDir ? '📁' : '📄'} ${escapeHtml(e.name)}</span>
+                  <span class="pill">${e.percent}%</span>
                   ${e.cloudBytes > 0 ? `<span class="pill">Bulut: ${formatBytes(e.cloudBytes)}</span>` : ''}
+                  ${e.truncated ? '<span class="pill pill-warn" title="Çok büyük klasör tarama sınırına ulaştı">Kısmi</span>' : ''}
                 </div>
                 <div class="progress-track" style="margin-top:6px;"><div class="progress-fill" style="width:${Math.max(2, e.percent)}%"></div></div>
               </div>
@@ -952,6 +1169,15 @@ async function loadSpaceLens(dirPath = null) {
               </div>
             </div>
           `).join('')}
+          ${data.otherCount > 0 ? `
+            <div class="item-row" style="opacity:0.85;">
+              <div style="min-width:0;">
+                <div class="item-name">Diğer ${data.otherCount} küçük öğe</div>
+                <div class="item-path">Toplam disk kullanımına dahildir</div>
+              </div>
+              <span class="item-size">${formatBytes(data.otherBytes)}</span>
+            </div>
+          ` : ''}
         </div>
       </div>
     `;
@@ -1245,7 +1471,19 @@ async function loadSettingsView() {
         `).join('')}
       </div>
 
-      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;align-items:center;gap:16px;">
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+        <div style="font-size:12.5px;font-weight:600;color:var(--muted);">Hızlı Vurgu Renkleri (8 Palet — Açık &amp; Koyu Tema Uyumlu)</div>
+        <div class="accent-swatch-row">
+          ${ACCENT_SWATCHES.map((sw) => `
+            <button class="accent-swatch-btn ${s.customColors.enabled && s.customColors.accentPrimary.toLowerCase() === sw.primary.toLowerCase() ? 'selected' : ''}" data-sw-primary="${sw.primary}" data-sw-secondary="${sw.secondary}">
+              <span class="accent-swatch-dot" style="background:${sw.primary};"></span>
+              ${escapeHtml(s.language === 'en' ? sw.nameEn : sw.nameTr)}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;align-items:center;gap:16px;">
         <label style="display:flex;align-items:center;gap:8px;font-weight:600;">
           <input type="checkbox" id="chk-custom-colors" ${s.customColors.enabled ? 'checked' : ''} /> Özel Renkler Aktif
         </label>
@@ -1348,6 +1586,22 @@ async function loadSettingsView() {
     });
   });
 
+  // 8 hızlı vurgu rengi paleti
+  root.querySelectorAll('.accent-swatch-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      state.settings = await api('POST /api/settings', {
+        customColors: {
+          enabled: true,
+          accentPrimary: btn.dataset.swPrimary,
+          accentSecondary: btn.dataset.swSecondary,
+          sidebarTint: state.settings.customColors?.sidebarTint || '#0D151F',
+        },
+      });
+      applyThemeToDocument(state.settings);
+      loadSettingsView();
+    });
+  });
+
   const saveCustomColors = async () => {
     state.settings = await api('POST /api/settings', {
       customColors: {
@@ -1440,6 +1694,7 @@ async function loadSettingsView() {
         return;
       }
       const info = await api('GET /api/update/check');
+      syncQuickUpdateButton(info);
       statusEl.textContent = info.hasUpdate
         ? `v${info.latestVersion} mevcut; arka planda indirilip uygulama boştayken veya kapanırken otomatik kurulacak. (macOS menüsü: Güncellemeleri Kontrol Et)`
         : `Durum: ${info.status} (v${info.currentVersion})`;
@@ -1583,7 +1838,8 @@ async function boot() {
     applyThemeToDocument(settings);
     applyI18nLabels();
     await switchView('smart');
-    // Güncellemeler kabuk tarafından arka planda otomatik yapılır (tek hat); arayüz yalnızca bilgi verir
+    // Madde 2: Açılışta otomatik güncelleme denetimi; yalnızca yeni sürüm varsa üst çubukta Güncelle görünür
+    checkAndSyncTopbarUpdate();
     } catch (err) {
     renderLoadError(document.getElementById('view-root'), `Uygulama başlatılamadı: ${err.message}`, boot);
   }

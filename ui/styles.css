@@ -546,3 +546,153 @@ html, body {
 .studio-list { max-height:340px; overflow:auto; }
 .studio-list .item-row { gap:12px; cursor:pointer; }
 .studio-list .item-path { white-space:normal; overflow-wrap:anywhere; }
+
+/* Madde 2: Koşullu Üst Çubuk Güncelle Butonu */
+.topbar-right [hidden] { display: none !important; }
+.btn-update-available {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: var(--accent-contrast);
+  border-color: transparent;
+}
+
+/* Madde 7 & 10: Daha Efektif Arayüz — Filtre/Arama Çubuğu, Etkileşimli Kartlar, Uygulama Sütunları */
+.card-interactive {
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.14s ease, background 0.16s ease;
+}
+.card-interactive:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.search-input {
+  min-width: 210px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.select-input {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.chip {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.chip:hover { color: var(--text); border-color: var(--accent); }
+.chip.active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: transparent;
+}
+
+.selection-summary {
+  font-size: 12.5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.selection-summary strong {
+  color: var(--accent);
+}
+
+.app-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.metric-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.metric-badge-label {
+  color: var(--muted);
+  font-weight: 500;
+}
+.metric-badge-val {
+  color: var(--text);
+  font-weight: 700;
+}
+.metric-badge-cache .metric-badge-val {
+  color: var(--warn);
+}
+.metric-badge-total {
+  border-color: var(--accent);
+}
+.metric-badge-total .metric-badge-val {
+  color: var(--accent);
+}
+
+.accent-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.accent-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.accent-swatch-btn:hover,
+.accent-swatch-btn.selected {
+  border-color: var(--accent);
+}
+.accent-swatch-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  display: inline-block;
+}

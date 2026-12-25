@@ -12,6 +12,7 @@ import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { writeLog } from '../logger.mjs';
+import { safeMovePath } from '../file-ops.mjs';
 
 const execFileAsync = promisify(execFile);
 const SF_DATALESS = 0x40000000;
@@ -215,17 +216,13 @@ export async function moveToTrash(targetPath, opts = {}) {
   );
   if (res.ok && !fs.existsSync(abs)) return { ok: true, method: 'finder-trash' };
 
-  // 3. Doğrudan ~/.Trash taşıma yedeği
+  // 3. Doğrudan ~/.Trash taşıma yedeği (EXDEV / harici disk uyumlu atomik taşıma)
   const trashDir = path.join(os.homedir(), '.Trash');
   const base = path.basename(abs);
-  let dest = path.join(trashDir, base);
-  if (fs.existsSync(dest)) {
-    dest = path.join(trashDir, `${Date.now()}_${base}`);
-  }
+  const dest = path.join(trashDir, base);
   try {
-    await fsp.mkdir(trashDir, { recursive: true });
-    await fsp.rename(abs, dest);
-    if (!fs.existsSync(abs)) return { ok: true, method: 'local-trash' };
+    const moved = await safeMovePath(abs, dest, { uniqueOnConflict: true });
+    if (moved.ok && !fs.existsSync(abs)) return { ok: true, method: moved.method === 'cross-device-verified' ? 'local-trash-crossdev' : 'local-trash' };
   } catch (err) {
     // 4. App Store / root sahipli /Applications/*.app için yerel macOS Touch ID / Yönetici Parolası onayı
     if (opts.allowAdminPrompt && abs.startsWith('/Applications/') && abs.endsWith('.app')) {
@@ -485,10 +482,20 @@ export function getScanTargets() {
       { id: 'brew_cache', name: 'Homebrew İndirme Önbelleği', path: path.join(home, 'Library', 'Caches', 'Homebrew'), safe: true },
     ],
     creative: [
-      { id: 'adobe_media', name: 'Adobe Media Cache', path: path.join(home, 'Library', 'Application Support', 'Adobe', 'Common', 'Media Cache'), safe: true },
-      { id: 'adobe_cache_files', name: 'Adobe Media Cache Files', path: path.join(home, 'Library', 'Application Support', 'Adobe', 'Common', 'Media Cache Files'), safe: true },
-      { id: 'adobe_peaks', name: 'Adobe Ses Dalga (Peak) Dosyaları', path: path.join(home, 'Library', 'Application Support', 'Adobe', 'Common', 'Peak Files'), safe: true },
-      { id: 'ae_disk_cache', name: 'After Effects Disk Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'After Effects'), safe: true },
+      { id: 'adobe_media', name: 'Adobe Media Cache', path: path.join(home, 'Library', 'Application Support', 'Adobe', 'Common', 'Media Cache'), safe: true, vendor: 'adobe' },
+      { id: 'adobe_cache_files', name: 'Adobe Media Cache Files', path: path.join(home, 'Library', 'Application Support', 'Adobe', 'Common', 'Media Cache Files'), safe: true, vendor: 'adobe' },
+      { id: 'adobe_peaks', name: 'Adobe Ses Dalga (Peak) Dosyaları', path: path.join(home, 'Library', 'Application Support', 'Adobe', 'Common', 'Peak Files'), safe: true, vendor: 'adobe' },
+      { id: 'adobe_team_cache', name: 'Adobe Team Projects Önbelleği', path: path.join(home, 'Library', 'Application Support', 'Adobe', 'Common', 'Team Projects Cache'), safe: true, vendor: 'adobe' },
+      { id: 'adobe_analyzer_cache', name: 'Adobe Analyzer Önbelleği', path: path.join(home, 'Library', 'Application Support', 'Adobe', 'Common', 'Analyzer Cache Files'), safe: true, vendor: 'adobe' },
+      { id: 'ae_disk_cache', name: 'After Effects Disk Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'After Effects'), safe: true, vendor: 'adobe' },
+      { id: 'premiere_cache', name: 'Premiere Pro Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'Premiere Pro'), safe: true, vendor: 'adobe' },
+      { id: 'ame_cache', name: 'Adobe Media Encoder Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'Adobe Media Encoder'), safe: true, vendor: 'adobe' },
+      { id: 'photoshop_cache', name: 'Adobe Photoshop Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'Photoshop'), safe: true, vendor: 'adobe' },
+      { id: 'cameraraw_cache', name: 'Adobe Camera Raw Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'CameraRaw'), safe: true, vendor: 'adobe' },
+      { id: 'cameraraw2_cache', name: 'Adobe Camera Raw 2 Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'CameraRaw2'), safe: true, vendor: 'adobe' },
+      { id: 'illustrator_cache', name: 'Adobe Illustrator Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'Illustrator'), safe: true, vendor: 'adobe' },
+      { id: 'lightroom_cache', name: 'Adobe Lightroom Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'Lightroom'), safe: true, vendor: 'adobe' },
+      { id: 'bridge_cache', name: 'Adobe Bridge Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'Bridge'), safe: true, vendor: 'adobe' },
       { id: 'capcut_cache', name: 'CapCut Önbellek & Render', path: path.join(home, 'Movies', 'CapCut', 'User Data', 'Cache'), safe: true },
       { id: 'davinci_cache', name: 'DaVinci Resolve Önbellek', path: path.join(home, 'Movies', 'CacheClip'), safe: true },
     ],

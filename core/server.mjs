@@ -35,6 +35,7 @@ import platform from './platform/index.mjs';
 import {
   scanSmartCare,
   scanCategory,
+  scanAdobeCaches,
   scanClutter,
   scanTrash,
   scanSecurity,
@@ -44,7 +45,8 @@ import {
   scanSpaceLens,
   scanLargeAndDuplicates,
 } from './scanners.mjs';
-import { cleanPaths, shredPaths, checkGitHubUpdate, installGitHubUpdate } from './cleaner.mjs';
+import { cleanPaths, cleanAdobeCaches, shredPaths, checkGitHubUpdate, installGitHubUpdate } from './cleaner.mjs';
+import { safeMovePath } from './file-ops.mjs';
 import { startScheduler, isSchedulerRunning } from './scheduler.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -144,6 +146,7 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
         githubRepo: manifest.githubRepo,
         platform: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux',
         arch: process.arch,
+        isolated: process.env.OER_MAC25_ISOLATED === '1',
       };
     case 'GET /api/cleanup-history': return history();
     case 'POST /api/studio/scan': return studioScan(payload);
@@ -172,6 +175,18 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
       return scanCategory('junk');
     case 'GET /api/scan/creative':
       return scanCategory('creative');
+    case 'GET /api/scan/adobe':
+      return scanAdobeCaches();
+    case 'POST /api/clean/adobe':
+      return cleanAdobeCaches(payload.paths || [], {
+        dryRun: payload.dryRun,
+        mode: payload.mode,
+      });
+    case 'POST /api/move':
+      return safeMovePath(payload.src, payload.dest, {
+        overwrite: Boolean(payload.overwrite),
+        uniqueOnConflict: Boolean(payload.uniqueOnConflict),
+      });
     case 'GET /api/scan/mail':
       return scanCategory('mail');
     case 'GET /api/scan/privacy':

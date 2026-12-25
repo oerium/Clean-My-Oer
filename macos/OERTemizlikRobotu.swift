@@ -8,8 +8,15 @@ import Cocoa
 import CryptoKit
 import WebKit
 
+#if MAC25_ISOLATED
+private let kAppDisplayName = "Clean My OER Mac25"
+private let kAppBundleFileName = "Clean-My-OER-Mac25.app"
+private let kMac25Isolated = true
+#else
 private let kAppDisplayName = "Clean My OER"
 private let kAppBundleFileName = "Clean My OER.app"
+private let kMac25Isolated = false
+#endif
 private let kLegacyBundleFileNames = ["OER Temizlik Robotu.app"]
 private let kGithubRepo = "oerium/Clean-My-Oer"
 
@@ -17,8 +24,9 @@ private let kGithubRepo = "oerium/Clean-My-Oer"
 
 enum OERLog {
     static let dir: URL = {
+        let logFolder = kMac25Isolated ? "Library/Logs/CleanMyOER-Mac25" : "Library/Logs/OERTemizlikRobotu"
         let d = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/OERTemizlikRobotu", isDirectory: true)
+            .appendingPathComponent(logFolder, isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
@@ -61,13 +69,17 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     let updater = OERUpdater(repo: kGithubRepo)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if migrateBundleNameIfNeeded() { return } // yeni adla yeniden açılıyor
-        cleanupLegacyCopies()
+        if !kMac25Isolated {
+            if migrateBundleNameIfNeeded() { return } // yeni adla yeniden açılıyor
+            cleanupLegacyCopies()
+        }
         setupMainMenu()
         createWindow()
         startBackendAndLoadUI()
-        updater.delegate = self
-        updater.start()
+        if !kMac25Isolated {
+            updater.delegate = self
+            updater.start()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -77,7 +89,9 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
     func applicationWillTerminate(_ notification: Notification) {
         // Hazır bekleyen güncelleme varsa uygulama kapanırken sessizce kurulur (yeniden açılmaz)
-        updater.applyStagedUpdateOnQuit()
+        if !kMac25Isolated {
+            updater.applyStagedUpdateOnQuit()
+        }
         if let proc = serverProcess, proc.isRunning { proc.terminate() }
     }
 
@@ -297,6 +311,9 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             proc.currentDirectoryURL = resourceDir
             var env = ProcessInfo.processInfo.environment
             env["OER_SHELL"] = "macos-native"
+            if kMac25Isolated {
+                env["OER_MAC25_ISOLATED"] = "1"
+            }
             proc.environment = env
 
             // F-11: stderr sürekli günlük dosyasına akar; 64 KB pipe dolup Node kilitlenmez
@@ -605,7 +622,13 @@ final class OERUpdater {
             .appendingPathComponent("clean-my-oer-update-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
         let zipURL = stageDir.appendingPathComponent("update.zip")
-        try fm.moveItem(at: tmp, to: zipURL)
+        do {
+            try fm.moveItem(at: tmp, to: zipURL)
+        } catch {
+            // Farklı diskler (EXDEV) arasında moveItem başarısız olursa kopyala + doğrula + sil yedeği
+            try fm.copyItem(at: tmp, to: zipURL)
+            try? fm.removeItem(at: tmp)
+        }
 
         func fail(_ m: String) -> Error { try? fm.removeItem(at: stageDir); return UpdateError(m) }
 

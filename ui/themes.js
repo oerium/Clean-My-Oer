@@ -108,6 +108,18 @@ export const THEME_PRESETS = {
   },
 };
 
+/** 8 hızlı vurgu rengi paleti (Açık ve Koyu tüm temalarla uyumlu, otomatik WCAG kontrastlı). */
+export const ACCENT_SWATCHES = [
+  { id: 'emerald', nameTr: 'Zümrüt', nameEn: 'Emerald', primary: '#10B981', secondary: '#06B6D4' },
+  { id: 'ocean', nameTr: 'Okyanus', nameEn: 'Ocean', primary: '#2563EB', secondary: '#38BDF8' },
+  { id: 'teal', nameTr: 'Turkuaz', nameEn: 'Teal', primary: '#0D9488', secondary: '#2DD4BF' },
+  { id: 'amethyst', nameTr: 'Ametist', nameEn: 'Amethyst', primary: '#8B5CF6', secondary: '#EC4899' },
+  { id: 'amber', nameTr: 'Kehribar', nameEn: 'Amber', primary: '#F59E0B', secondary: '#EA580C' },
+  { id: 'coral', nameTr: 'Mercan', nameEn: 'Coral', primary: '#F43F5E', secondary: '#FB7185' },
+  { id: 'indigo', nameTr: 'Çivit', nameEn: 'Indigo', primary: '#6366F1', secondary: '#818CF8' },
+  { id: 'forest', nameTr: 'Orman', nameEn: 'Forest', primary: '#15803D', secondary: '#10B981' },
+];
+
 /** Seçilen vurgu rengi için WCAG AA kontrastına göre siyah/beyaz yazı rengi hesaplar. */
 export function getContrastTextColor(hex) {
   const clean = String(hex || '#10B981').replace('#', '');
