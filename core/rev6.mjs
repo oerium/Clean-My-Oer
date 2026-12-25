@@ -851,7 +851,7 @@ export async function scanCrossDiskDuplicates(options = {}, adapter = null) {
   };
 }
 
-/* ======================== 6. SSD HIZ TESTİ (AÇIK ONAY + BOŞ ALAN KORUMASI + GÜVENLİ KALDIRMA) ======================== */
+let lastSsdBenchmarkResult = null;
 
 export async function runSsdBenchmark(options = {}, adapter = null) {
   if (options?.confirmed !== true) {
@@ -932,7 +932,7 @@ export async function runSsdBenchmark(options = {}, adapter = null) {
     }
     const readSec = Math.max(0.001, Number(process.hrtime.bigint() - readStart) / 1e9);
 
-    return {
+    const result = {
       ok: true,
       targetDir,
       sizeMb,
@@ -941,7 +941,16 @@ export async function runSsdBenchmark(options = {}, adapter = null) {
       freeBytesBefore: freeBytes,
       tempFile,
       cleanedUp: true,
+      measuredAt: Date.now(),
     };
+    lastSsdBenchmarkResult = {
+      measured: true,
+      targetDir: result.targetDir,
+      writeMBps: result.writeMBps,
+      readMBps: result.readMBps,
+      measuredAt: result.measuredAt,
+    };
+    return result;
   } catch (err) {
     return {
       ok: false,
@@ -1002,7 +1011,11 @@ export async function prepareForEditing(options = {}, adapter = null) {
     }, adapter),
   ]);
 
-  const renderSpaceFreeBytes = diskMap?.roles?.output?.freeBytes ?? null;
+  const renderDisk = diskMap?.roles?.output || null;
+  const renderSpaceFreeBytes = renderDisk?.freeBytes ?? null;
+  const ssdPerformance = lastSsdBenchmarkResult
+    ? { ...lastSsdBenchmarkResult }
+    : { measured: false, writeMBps: null, readMBps: null, note: 'SSD hız ölçümü yapılmadı — hız tahmini üretilmez.' };
   const recommendations = [];
 
   if (ram.memoryPressure !== 'normal') {
@@ -1010,8 +1023,11 @@ export async function prepareForEditing(options = {}, adapter = null) {
       id: 'ram_pressure',
       severity: 'warn',
       title: 'Bellek baskısı yüksek',
-      detail: 'Gereksiz açık uygulamaları kapatmanız veya RAM durumunu incelemeniz önerilir.',
+      detail: 'Gereksiz açık uygulamaları kapatmanız veya izinli RAM boşaltma akışını çalıştırmanız önerilir.',
       actionView: 'rev4-ram',
+      actionType: 'ram_free',
+      selectable: true,
+      isolatedBlocked: process.env.OER_MAC25_ISOLATED === '1' || ram.requiresPrivilege,
     });
   }
   if (runningApps.length > 0) {
@@ -1019,8 +1035,10 @@ export async function prepareForEditing(options = {}, adapter = null) {
       id: 'heavy_apps',
       severity: 'info',
       title: `${runningApps.length} yoğun bellek kullanan uygulama açık`,
-      detail: 'Uygulamalar otomatik kapatılmaz; kurgu öncesi gereksiz olanları elle kapatabilirsiniz.',
+      detail: 'Uygulamalar asla zorla kapatılmaz; listeden inceleyip elle kapatabilirsiniz.',
       actionView: 'apps',
+      actionType: 'inspect',
+      selectable: false,
     });
   }
   if ((adobeAge.totalBytes || 0) > 1024 * 1024 * 1024) {
@@ -1029,7 +1047,10 @@ export async function prepareForEditing(options = {}, adapter = null) {
       severity: 'info',
       title: 'Adobe medya önbelleği incelenebilir',
       detail: 'Aktif projeler korunur; yalnızca onayınızla kullanılmayan önbellekleri Çöp Kutusuna taşıyabilirsiniz.',
-      actionView: 'rev4-disks',
+      actionView: 'caches-reset',
+      actionType: 'caches_reset',
+      selectable: true,
+      isolatedBlocked: process.env.OER_MAC25_ISOLATED === '1',
     });
   }
   if (diskMap.sameDeviceAsSource) {
@@ -1039,6 +1060,8 @@ export async function prepareForEditing(options = {}, adapter = null) {
       title: 'Kaynak ve önbellek aynı fiziksel diskte',
       detail: 'Önbelleği ayrı bir hızlı SSD’ye taşımak kurgu akıcılığını artırabilir.',
       actionView: 'rev4-disks',
+      actionType: 'inspect',
+      selectable: false,
     });
   }
   if (renderSpaceFreeBytes !== null && renderSpaceFreeBytes < 20 * 1024 * 1024 * 1024) {
@@ -1048,6 +1071,8 @@ export async function prepareForEditing(options = {}, adapter = null) {
       title: 'Render çıkış diskinde boş alan 20 GB altında',
       detail: 'Export öncesi çıktı diskinde yer açmanız önerilir.',
       actionView: 'spacelens',
+      actionType: 'inspect',
+      selectable: false,
     });
   }
 
@@ -1065,7 +1090,14 @@ export async function prepareForEditing(options = {}, adapter = null) {
     },
     renderLock,
     diskMap,
+    renderDisk: renderDisk ? {
+      path: renderDisk.path,
+      dev: renderDisk.dev,
+      freeBytes: renderDisk.freeBytes,
+      totalBytes: renderDisk.totalBytes,
+    } : null,
     renderSpaceFreeBytes,
+    ssdPerformance,
     recommendations,
   };
 }

@@ -7,8 +7,49 @@
  * 5. Sadeleştirilmiş Canlı Önizlemeli Renk Stüdyosu (Sistem / Açık / Koyu + kalıcı vurgu)
  */
 
+import { evaluateRamOutcome, evaluateCacheResetOutcome } from './rev4.js';
+
 function txt(en, trStr, enStr) {
   return en ? enStr : trStr;
+}
+
+export function evaluatePrepareExecutionResults(outcomes = [], en = false) {
+  const applied = outcomes.filter((o) => o.ok && o.tone === 'ok');
+  const blockedOrFailed = outcomes.filter((o) => !o.ok || o.tone !== 'ok');
+  if (applied.length === 0 && blockedOrFailed.length > 0) {
+    return {
+      ok: false,
+      tone: 'warn',
+      appliedCount: 0,
+      blockedCount: blockedOrFailed.length,
+      summary: txt(
+        en,
+        `Hiçbir işlem uygulanmadı (${blockedOrFailed.length} işlem izole mod, yetki veya güvenlik nedeniyle engellendi).`,
+        `No action applied (${blockedOrFailed.length} blocked by isolated mode, privilege, or safety guard).`
+      ),
+    };
+  }
+  if (blockedOrFailed.length > 0) {
+    return {
+      ok: true,
+      partial: true,
+      tone: 'warn',
+      appliedCount: applied.length,
+      blockedCount: blockedOrFailed.length,
+      summary: txt(
+        en,
+        `${applied.length} işlem uygulandı, ${blockedOrFailed.length} işlem engellendi/uygulanmadı.`,
+        `${applied.length} applied, ${blockedOrFailed.length} blocked/not applied.`
+      ),
+    };
+  }
+  return {
+    ok: true,
+    tone: 'ok',
+    appliedCount: applied.length,
+    blockedCount: 0,
+    summary: txt(en, `${applied.length} izinli işlem güvenli akışla tamamlandı.`, `${applied.length} permitted actions completed safely.`),
+  };
 }
 
 async function revealSafe(api, targetPath, en, showToast) {
@@ -356,24 +397,117 @@ export function mountStudioRev6Extras(container, ctx) {
     const out = prepCard.querySelector('#r6-prep-out');
     out.innerHTML = `<div class="rev4-note-box">${txt(en, 'Kurgu ortamı analiz ediliyor (salt-okunur)…', 'Analyzing editing environment (read-only)…')}</div>`;
     try {
-      const res = await api('POST /api/rev6/kurgu/prepare', {});
+      const sourcePath = container.querySelector('#r4-src-path')?.value?.trim() || undefined;
+      const cachePath = container.querySelector('#r4-cache-path')?.value?.trim() || undefined;
+      const outputPath = container.querySelector('#r4-out-path')?.value?.trim() || undefined;
+      const res = await api('POST /api/rev6/kurgu/prepare', { sourcePath, cachePath, outputPath });
+      const heavyApps = res.heavyApps || [];
+      const recs = res.recommendations || [];
+      const selectableRecs = recs.filter((r) => r.selectable);
+      const ssd = res.ssdPerformance || { measured: false };
+      const rDisk = res.renderDisk || {};
+
       out.innerHTML = `
-        <div class="rev4-grid-3" style="margin-bottom:10px;">
-          <div class="rev4-stat-card"><div class="rev4-stat-label">RAM / ${txt(en, 'Baskı', 'Pressure')}</div><div class="rev4-stat-val" style="font-size:17px;">${esc(String(res.ram?.memoryPressure || 'normal').toUpperCase())}</div><div class="rev4-stat-sub">${txt(en, 'Yoğun açık uygulama:', 'Heavy open apps:')} ${(res.heavyApps || []).length}</div></div>
-          <div class="rev4-stat-card"><div class="rev4-stat-label">Adobe ${txt(en, 'Önbelleği', 'Cache')}</div><div class="rev4-stat-val" style="font-size:17px;">${fmt(res.adobeCache?.totalBytes || 0)}</div><div class="rev4-stat-sub">${res.adobeCache?.itemCount || 0} ${txt(en, 'öğe (proje korumalı)', 'items (project protected)')}</div></div>
-          <div class="rev4-stat-card"><div class="rev4-stat-label">${txt(en, 'Render Alanı', 'Render Space')}</div><div class="rev4-stat-val" style="font-size:17px;">${res.renderSpaceFreeBytes != null ? fmt(res.renderSpaceFreeBytes) : '—'}</div><div class="rev4-stat-sub">${res.isolated ? txt(en, 'İzole mod korunuyor', 'Isolated mode active') : txt(en, 'Salt-okunur analiz', 'Read-only analysis')}</div></div>
-        </div>
-        ${(res.recommendations || []).length > 0 ? `
-          <div class="item-list">
-            ${res.recommendations.map((r) => `
-              <div class="item-row">
-                <div><div class="item-name">${esc(r.title)}</div><div class="item-path">${esc(r.detail)}</div></div>
-                <button class="btn btn-sm" data-goto="${esc(r.actionView)}">${txt(en, 'İncele', 'Inspect')}</button>
-              </div>
-            `).join('')}
+        ${res.isolated ? `<div class="rev4-note-box" style="margin-bottom:10px;border-color:var(--warn);"><strong>${txt(en, 'İzole Mac25 Modu:', 'Isolated Mac25 Mode:')}</strong> ${txt(en, 'Gerçek RAM boşaltma ve Çöp Kutusu taşıması bu kipte engellenir; işlem yapılmış gibi gösterilmez.', 'Real RAM free and Trash moves are blocked in this mode and will never report fake success.')}</div>` : ''}
+        <div class="rev4-grid-3" style="margin-bottom:12px;">
+          <div class="rev4-stat-card">
+            <div class="rev4-stat-label">RAM / ${txt(en, 'Baskı', 'Pressure')}</div>
+            <div class="rev4-stat-val" style="font-size:17px;">${esc(String(res.ram?.memoryPressure || 'normal').toUpperCase())}</div>
+            <div class="rev4-stat-sub">${txt(en, 'Boş:', 'Free:')} ${res.ram?.freeBytes != null ? fmt(res.ram.freeBytes) : '—'} · Swap: ${res.ram?.swapUsedBytes != null ? fmt(res.ram.swapUsedBytes) : '—'}</div>
           </div>
-        ` : `<div class="rev4-note-box">${txt(en, '✓ Kurgu ortamı dengeli görünüyor.', '✓ Editing environment looks balanced.')}</div>`}
+          <div class="rev4-stat-card">
+            <div class="rev4-stat-label">${txt(en, 'SSD Performansı', 'SSD Performance')}</div>
+            <div class="rev4-stat-val" style="font-size:15.5px;">${ssd.measured ? `${ssd.writeMBps} / ${ssd.readMBps} MB/s` : txt(en, 'Ölçüm yok', 'Not measured')}</div>
+            <div class="rev4-stat-sub">${esc(ssd.measured ? `${txt(en, 'Yazma / Okuma ·', 'Write / Read ·')} ${ssd.targetDir || ''}` : (ssd.note || txt(en, 'SSD hız ölçümü yapılmadı', 'SSD benchmark not run')))}</div>
+          </div>
+          <div class="rev4-stat-card">
+            <div class="rev4-stat-label">${txt(en, 'Render Diski Boş Alan', 'Render Disk Free Space')}</div>
+            <div class="rev4-stat-val" style="font-size:17px;">${res.renderSpaceFreeBytes != null ? fmt(res.renderSpaceFreeBytes) : '—'}</div>
+            <div class="rev4-stat-sub">${esc(rDisk.path || txt(en, 'Varsayılan çıktı diski', 'Default output disk'))}${rDisk.totalBytes ? ` / ${fmt(rDisk.totalBytes)}` : ''}</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:12px;padding:12px 14px;">
+          <div class="card-title" style="margin-bottom:6px;">${txt(en, 'Açık Yoğun Uygulamalar (Zorla Kapatılmaz)', 'Open Heavy Applications (Never Force-Closed)')} (${heavyApps.length})</div>
+          ${heavyApps.length === 0
+            ? `<div style="font-size:12.5px;color:var(--muted);">${txt(en, '150 MB üzerinde bellek kullanan kullanıcı uygulaması tespit edilmedi.', 'No user apps above 150 MB detected.')}</div>`
+            : `<div class="item-list">${heavyApps.map((app) => `
+                <div class="item-row" style="padding:7px 10px;">
+                  <span class="item-name">${esc(app.name)}</span>
+                  <span class="item-size">${fmt(app.memBytes || 0)}</span>
+                </div>
+              `).join('')}</div>`}
+        </div>
+
+        <div class="card" style="padding:12px 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+            <div class="card-title" style="margin:0;">${txt(en, 'Önerilen Adımlar (Seçim & Onay Gerekli)', 'Recommended Steps (Selection & Confirmation Required)')}</div>
+            ${selectableRecs.length > 0 ? `<button class="btn btn-primary btn-sm" id="r6-prep-apply">${txt(en, 'Seçili İzinli İşlemleri Onayla', 'Confirm Selected Permitted Actions')}</button>` : ''}
+          </div>
+          ${recs.length === 0
+            ? `<div class="rev4-note-box" style="margin:0;">${txt(en, '✓ Kurgu ortamı dengeli görünüyor.', '✓ Editing environment looks balanced.')}</div>`
+            : `<div class="item-list">${recs.map((r) => `
+                <label class="item-row" style="cursor:${r.selectable ? 'pointer' : 'default'};">
+                  <div class="item-left">
+                    ${r.selectable ? `<input type="checkbox" class="r6-prep-chk" data-action="${esc(r.actionType)}" data-title="${esc(r.title)}" />` : `<span class="rev4-badge">${txt(en, 'İnceleme', 'Inspect')}</span>`}
+                    <div>
+                      <div class="item-name">${esc(r.title)} ${r.isolatedBlocked ? `<span class="rev4-badge rev4-badge-warn">${txt(en, 'İzole/Yetki Engelli', 'Blocked in Isolated/Privilege')}</span>` : ''}</div>
+                      <div class="item-path">${esc(r.detail)}</div>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-sm" data-goto="${esc(r.actionView)}">${txt(en, 'Ekranı Aç', 'Open View')}</button>
+                </label>
+              `).join('')}</div>`}
+          <div id="r6-prep-exec-out" style="margin-top:10px;"></div>
+        </div>
       `;
+
+      out.querySelector('#r6-prep-apply')?.addEventListener('click', () => {
+        const chosen = Array.from(out.querySelectorAll('.r6-prep-chk:checked')).map((el) => ({
+          actionType: el.dataset.action,
+          title: el.dataset.title,
+        }));
+        if (!chosen.length) {
+          showToast(txt(en, 'Önce en az bir izinli öneri seçin.', 'Select at least one permitted recommendation first.'), 'warn');
+          return;
+        }
+        openConfirmModal({
+          title: txt(en, 'Kurguya Hazırlan — Seçili İşlemleri Onayla', 'Prepare for Editing — Confirm Selected Actions'),
+          description: txt(en, 'Yalnızca seçtiğiniz izinli işlemler kendi güvenli akışlarıyla (RAM / Çöp Kutusu) çalıştırılır. İzole veya yetki engelli işlemler uygulanmaz.', 'Only selected permitted actions run through their safe flows (RAM / Trash). Blocked actions are not applied.'),
+          summary: {
+            scope: txt(en, 'Kurguya Hazırlan Seçili Eylemler', 'Prepare for Editing Selected Actions'),
+            count: `${chosen.length} ${txt(en, 'seçili işlem', 'selected actions')}`,
+            size: `${txt(en, 'Adobe Önbellek:', 'Adobe Cache:')} ${fmt(res.adobeCache?.totalBytes || 0)}`,
+            protectedCount: txt(en, 'Açık uygulamalar, projeler ve kaynak medya korunur', 'Open apps, projects, and raw media protected'),
+            note: res.isolated ? txt(en, 'İzole Mac25 modunda sistem/dosya değişiklikleri engellenir.', 'System/file changes are blocked in isolated Mac25 mode.') : txt(en, 'Kalıcı silme ve zorla kapatma yapılmaz.', 'No permanent delete or force-quit.'),
+          },
+          items: chosen.map((c) => ({ path: c.title, bytes: 0 })),
+          confirmLabel: txt(en, 'Onayla ve Çalıştır', 'Confirm & Run'),
+          onConfirm: async () => {
+            const outcomes = [];
+            for (const c of chosen) {
+              if (c.actionType === 'ram_free') {
+                const r = await api('POST /api/rev4/ram/free', { confirmed: true });
+                outcomes.push({ title: c.title, ...evaluateRamOutcome(r, en, fmt) });
+              } else if (c.actionType === 'caches_reset') {
+                const r = await api('POST /api/rev4/caches/reset', { confirmed: true });
+                outcomes.push({ title: c.title, ...evaluateCacheResetOutcome(r, en, fmt) });
+              }
+            }
+            const agg = evaluatePrepareExecutionResults(outcomes, en);
+            showToast(agg.summary, agg.tone === 'ok' ? 'ok' : agg.tone);
+            const execOut = out.querySelector('#r6-prep-exec-out');
+            if (execOut) {
+              execOut.innerHTML = `
+                <div class="rev4-note-box" style="border-color:${agg.tone === 'ok' ? 'var(--accent)' : 'var(--warn)'};">
+                  <strong>${esc(agg.summary)}</strong>
+                  ${outcomes.map((o) => `<div class="item-path" style="margin-top:4px;">• ${esc(o.title)}: ${esc(o.message)}</div>`).join('')}
+                </div>
+              `;
+            }
+          },
+        });
+      });
     } catch (err) {
       out.innerHTML = `<div class="error-state-box">${esc(err.message)}</div>`;
     }

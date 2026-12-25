@@ -260,7 +260,7 @@ test('7. Kurguya Hazırlan: RAM, açık uygulamalar, Adobe önbelleği, disk eş
   const res = await prepareForEditing(
     { sourcePath: TMP, cachePath: TMP, outputPath: TMP },
     {
-      getMemorySnapshot: async () => ({
+      readRamSnapshot: async () => ({
         memoryPressure: 'warn', swapUsedBytes: 1e9, swapTotalBytes: 2e9,
         usedBytes: 12e9, freeBytes: 4e9, totalBytes: 16e9, purgeSupported: true, requiresPrivilege: true,
       }),
@@ -273,7 +273,25 @@ test('7. Kurguya Hazırlan: RAM, açık uygulamalar, Adobe önbelleği, disk eş
   assert.equal(res.readOnly, true);
   assert.equal(res.noAutoActions, true);
   assert.equal(res.heavyApps.length, 1);
+  assert.equal(res.heavyApps[0].name, 'Chrome');
+  assert.equal(res.heavyApps[0].memBytes, 2e9);
+  assert.ok(res.renderDisk && res.renderDisk.path && res.renderDisk.freeBytes >= 0);
+  assert.ok(res.ssdPerformance && typeof res.ssdPerformance.measured === 'boolean');
   assert.equal(res.recommendations.length >= 2, true);
+  const ramRec = res.recommendations.find((r) => r.id === 'ram_pressure');
+  assert.equal(ramRec.selectable, true);
+  assert.equal(ramRec.isolatedBlocked, true);
+
+  // İzole modda engellenen işlemler ASLA "tamamlandı" diye gösterilmemeli
+  const { evaluatePrepareExecutionResults } = await import('../ui/rev6.js');
+  const blockedAgg = evaluatePrepareExecutionResults([
+    { title: 'RAM Boşaltma', ok: false, tone: 'warn', message: 'İzole Mac25 kipinde engellendi' },
+  ], false);
+  assert.equal(blockedAgg.ok, false);
+  assert.equal(blockedAgg.tone, 'warn');
+  assert.equal(blockedAgg.appliedCount, 0);
+  assert.equal(blockedAgg.blockedCount, 1);
+  assert.match(blockedAgg.summary, /Hiçbir işlem uygulanmadı|engellendi/i);
 });
 
 // 8. Yerel Asistan + Eski Render Adayları (proje & kaynak koruma, otomatik silme yok)
