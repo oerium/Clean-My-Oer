@@ -17,6 +17,27 @@ import {review,requireIdleEditor} from './review.mjs';
 import {processLoad} from './load.mjs';
 import {studioScan, studioAction} from './studio.mjs';
 import {history} from './history.mjs';
+import {
+  getRamStatus,
+  freeRam,
+  listRev4StartupItems,
+  batchDisableStartup,
+  restoreStartupSnapshot,
+  scanAllCaches,
+  resetAllCaches,
+  recordPerformance,
+  getLatestPerformance,
+  mapKurguDisks,
+  scanAdobeCacheAge,
+  getRenderLockStatus,
+  analyzeProjectMap,
+  measureAiCaches,
+  scanKurguPlugins,
+  savePluginSnapshot,
+  comparePluginSnapshots,
+  getVerifiedTrashHistory,
+  restoreTrashItem,
+} from './rev4.mjs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -111,7 +132,10 @@ function readJsonBody(req) {
 // Meşguliyet sayacı: tarama/temizlik sürerken kabuk güncelleyicisi uygulamayı kapatmaz (F-14)
 let busyCount = 0;
 let lastActivityAt = Date.now();
-const NON_BUSY_ROUTES = new Set(['GET /api/busy', 'GET /api/meta', 'GET /api/stats', 'GET /api/settings', 'GET /api/logs', 'GET /api/update/check']);
+const NON_BUSY_ROUTES = new Set([
+  'GET /api/busy', 'GET /api/meta', 'GET /api/stats', 'GET /api/settings', 'GET /api/logs', 'GET /api/update/check',
+  'GET /api/rev4/ram/status', 'GET /api/rev4/kurgu/render-lock', 'GET /api/rev4/perf/latest', 'GET /api/rev4/trash/history',
+]);
 
 export function getBusyState() {
   const busy = busyCount > 0;
@@ -136,8 +160,20 @@ export async function dispatchApi(route, payload = {}, query = {}) {
 
 async function dispatchApiInner(route, payload = {}, query = {}) {
   const manifest = loadVersionManifest();
-  if (loadSettings().dryRunMode && ['POST /api/move','POST /api/maintenance/run','POST /api/startup/toggle'].includes(route)) throw Error('Simülasyonda bu işlem kapalı.');
-  if (['POST /api/clean','POST /api/clean/adobe','POST /api/studio/action'].includes(route) && !loadSettings().dryRunMode && (route.endsWith("/action") || !payload.dryRun)) await requireIdleEditor();
+  if (loadSettings().dryRunMode && [
+    'POST /api/move',
+    'POST /api/maintenance/run',
+    'POST /api/startup/toggle',
+    'POST /api/rev4/startup/batch-disable',
+    'POST /api/rev4/startup/restore',
+    'POST /api/rev4/trash/restore',
+  ].includes(route)) throw Error('Simülasyonda bu işlem kapalı.');
+  if ([
+    'POST /api/clean',
+    'POST /api/clean/adobe',
+    'POST /api/studio/action',
+    'POST /api/rev4/caches/reset',
+  ].includes(route) && !loadSettings().dryRunMode && (route.endsWith("/action") || !payload.dryRun)) await requireIdleEditor();
   switch (route) {
     case 'POST /api/review': return review(payload);
     case 'GET /api/meta':
@@ -229,6 +265,45 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
       return checkGitHubUpdate(manifest.version, manifest.githubRepo);
     case 'POST /api/update/install':
       return installGitHubUpdate(manifest.version, manifest.githubRepo);
+    // Mac25 Rev4 API rotaları
+    case 'GET /api/rev4/ram/status':
+      return getRamStatus();
+    case 'POST /api/rev4/ram/free':
+      return freeRam(payload);
+    case 'GET /api/rev4/startup/list':
+      return listRev4StartupItems();
+    case 'POST /api/rev4/startup/batch-disable':
+      return batchDisableStartup(payload);
+    case 'POST /api/rev4/startup/restore':
+      return restoreStartupSnapshot(payload);
+    case 'GET /api/rev4/caches/scan':
+      return scanAllCaches(query);
+    case 'POST /api/rev4/caches/reset':
+      return resetAllCaches(payload);
+    case 'POST /api/rev4/perf/record':
+      return recordPerformance(payload);
+    case 'GET /api/rev4/perf/latest':
+      return getLatestPerformance();
+    case 'POST /api/rev4/kurgu/disk-map':
+      return mapKurguDisks(payload);
+    case 'GET /api/rev4/kurgu/adobe-age':
+      return scanAdobeCacheAge(query);
+    case 'GET /api/rev4/kurgu/render-lock':
+      return getRenderLockStatus();
+    case 'POST /api/rev4/kurgu/project-map':
+      return analyzeProjectMap(payload);
+    case 'GET /api/rev4/kurgu/ai-caches':
+      return measureAiCaches();
+    case 'GET /api/rev4/kurgu/plugins':
+      return scanKurguPlugins(query);
+    case 'POST /api/rev4/kurgu/plugins/snapshot':
+      return savePluginSnapshot(payload);
+    case 'POST /api/rev4/kurgu/plugins/compare':
+      return comparePluginSnapshots(payload);
+    case 'GET /api/rev4/trash/history':
+      return getVerifiedTrashHistory();
+    case 'POST /api/rev4/trash/restore':
+      return restoreTrashItem(payload);
     default:
       throw Object.assign(new Error(`Bilinmeyen API rotası: ${route}`), { status: 404 });
   }

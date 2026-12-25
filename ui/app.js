@@ -8,6 +8,15 @@ import {icon,overview} from './overview.js';
 
 import { THEME_PRESETS, ACCENT_SWATCHES, applyThemeToDocument } from './themes.js';
 import {studio} from './studio.js';
+import {
+  loadCachesResetView,
+  loadTrashHistoryView,
+  loadStartupRev4View,
+  loadStudioRamPerfView,
+  loadStudioDisksRenderView,
+  loadStudioProjectsAiView,
+  loadStudioPluginsView,
+} from './rev4.js';
 import { I18N } from './i18n.js';
 import { TR_EN, TR_EN_PATTERNS } from './i18n-en.js';
 
@@ -138,18 +147,36 @@ async function openExternalUrl(url) {
   return true;
 }
 
-/** Tam Yol + Boyut Önizlemeli Erişilebilir Onay Modalı (Escape iptal, varsayılan odak İptal). */
-function openConfirmModal({ title, description, items = [], confirmLabel, onConfirm }) {
+/** Tam Yol + Boyut + Kapsam Önizlemeli Erişilebilir Onay Modalı (Escape iptal, varsayılan odak İptal). */
+function openConfirmModal({ title, description, summary = null, items = [], confirmLabel, onConfirm }) {
   const modal = document.getElementById('confirm-modal');
   const titleEl = document.getElementById('modal-title');
   const descEl = document.getElementById('modal-desc');
+  const summaryEl = document.getElementById('modal-summary');
   const listEl = document.getElementById('modal-path-list');
   const btnCancel = document.getElementById('modal-cancel');
   const btnConfirm = document.getElementById('modal-confirm');
 
+  const en = state.settings?.language === 'en';
   titleEl.textContent = title;
   descEl.textContent = description;
   btnConfirm.textContent = confirmLabel || t('actions.confirm');
+
+  if (summaryEl) {
+    if (summary) {
+      summaryEl.hidden = false;
+      summaryEl.innerHTML = `
+        <div class="modal-summary-stat"><span>${en ? 'Scope' : 'Kapsam'}</span><strong>${escapeHtml(summary.scope || '—')}</strong></div>
+        <div class="modal-summary-stat"><span>${en ? 'Count' : 'Adet'}</span><strong>${escapeHtml(summary.count || '—')}</strong></div>
+        <div class="modal-summary-stat"><span>${en ? 'Size' : 'Boyut'}</span><strong>${escapeHtml(summary.size || '—')}</strong></div>
+        <div class="modal-summary-stat"><span>${en ? 'Protected / Skipped' : 'Korunan / Atlanan'}</span><strong>${escapeHtml(summary.protectedCount || '0')}</strong></div>
+        ${summary.note ? `<div class="modal-protected-note">${escapeHtml(summary.note)}</div>` : ''}
+      `;
+    } else {
+      summaryEl.hidden = true;
+      summaryEl.innerHTML = '';
+    }
+  }
 
   const preview = items.slice(0, 50);
   listEl.innerHTML = preview.length
@@ -296,6 +323,8 @@ function applyI18nLabels() {
     modeBadge.textContent = state.settings?.deleteMode === 'permanent' ? t('badges.permMode') : t('badges.trashMode');
   }
   document.documentElement.lang = state.settings?.language === 'en' ? 'en' : 'tr';
+  const langBtn = document.getElementById('btn-quick-lang');
+  if (langBtn) langBtn.textContent = state.settings?.language === 'en' ? 'EN' : 'TR';
   ensureI18nObserver();
 }
 
@@ -1017,17 +1046,39 @@ async function loadSpaceLens(dirPath = null) {
       return `<path d="${d}" fill="${palette[i % palette.length]}" stroke="var(--bg)" stroke-width="2" class="sun-slice" data-path="${escapeHtml(e.path)}" data-isdir="${e.isDir ? '1' : '0'}"><title>${escapeHtml(e.name)} (${formatBytes(e.bytes)})</title></path>`;
     }).join('');
 
+    const inaccessibleCount = Number(data.inaccessibleCount ?? data.skippedDirs ?? (data.inaccessiblePaths || []).length ?? 0);
+    const hasPartial = Boolean(data.truncated || data.partial || entries.some((e) => e.truncated) || inaccessibleCount > 0);
+    const en = state.settings?.language === 'en';
+
     root.innerHTML = `
-      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;">
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
         <div style="min-width:0;">
-          <h2 style="margin:0 0 4px 0;font-size:18px;">Alan Merceği (Space Lens)</h2>
+          <h2 style="margin:0 0 4px 0;font-size:18px;">${en ? 'Space Lens' : 'Alan Merceği (Space Lens)'}</h2>
           <div class="item-path" style="max-width:600px;">${escapeHtml(data.path)}</div>
         </div>
-        <div style="display:flex;gap:8px;">
-          ${data.parent ? `<button class="btn btn-sm" id="btn-sl-up">↑ Üst Klasör</button>` : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${data.parent ? `<button class="btn btn-sm" id="btn-sl-up">↑ ${en ? 'Parent Folder' : 'Üst Klasör'}</button>` : ''}
           <button class="btn btn-sm btn-primary" id="btn-sl-clean-collector" ${state.collector.length === 0 ? 'disabled' : ''}>
-            Sepeti Temizle (${state.collector.length})
+            ${en ? 'Clean Collector' : 'Sepeti Temizle'} (${state.collector.length})
           </button>
+        </div>
+      </div>
+
+      <div class="rev4-grid-3" style="margin-bottom:16px;">
+        <div class="rev4-stat-card">
+          <div class="rev4-stat-label">${en ? 'Measured Local Total' : 'Ölçülen Yerel Toplam'}</div>
+          <div class="rev4-stat-val" style="color:var(--accent);">${formatBytes(data.totalBytes)}</div>
+          <div class="rev4-stat-sub">${hasPartial ? (en ? 'Estimated total (partial scan)' : 'Tahmini toplam (kısmi tarama)') : (en ? 'Complete folder measurement' : 'Tam klasör ölçümü')}</div>
+        </div>
+        <div class="rev4-stat-card">
+          <div class="rev4-stat-label">${en ? 'Inaccessible Folders' : 'Erişilemeyen Klasörler'}</div>
+          <div class="rev4-stat-val" style="color:${inaccessibleCount > 0 ? 'var(--warn)' : 'var(--text)'};">${inaccessibleCount}</div>
+          <div class="rev4-stat-sub">${inaccessibleCount > 0 ? (en ? 'Excluded from measured total due to permissions' : 'İzin kısıtı nedeniyle ölçülen toplama dahil değil') : (en ? 'All scanned subfolders readable' : 'Taranan alt klasörlerin tümü okunabildi')}</div>
+        </div>
+        <div class="rev4-stat-card">
+          <div class="rev4-stat-label">${en ? 'Estimate Status' : 'Tahmini Toplam Durumu'}</div>
+          <div class="rev4-stat-val" style="font-size:16px;">${hasPartial ? (en ? 'Estimated' : 'Tahmini Toplam') : (en ? 'Exact' : 'Kesin Ölçüm')}</div>
+          <div class="rev4-stat-sub">${data.estimatedTotalBytes ? `${en ? 'Est.:' : 'Tahmini:'} ${formatBytes(data.estimatedTotalBytes)}` : (en ? 'Cloud-only items excluded' : 'Yalnızca bulutta duranlar hariç')}</div>
         </div>
       </div>
 
@@ -1540,25 +1591,90 @@ function bindRevealButtons(root) {
 /* ======================== NAVİGASYON & BAŞLATMA ======================== */
 
 const sections = [
-  ['◫','Genel Bakış','Overview',['smart','history','security','energy']],
-  ['✦','Temizlik','Cleanup',['junk','creative','ai','trash','privacy','maintenance']],
-  ['◎','Dosyalar','Files',['spacelens','large','photos','clutter','drives']],
-  ['◰','Uygulamalar','Applications',['apps','leftovers','startup','extensions']],
-  ['▷','Kurgu & Render','Editing & Render',['studio','preflight']]
+  ['overview', 'Genel Bakış', 'Overview', ['smart']],
+  ['cleanup', 'Temizlik', 'Cleanup', ['junk', 'creative', 'caches-reset', 'trash-history']],
+  ['files', 'Dosyalar', 'Files', ['spacelens', 'large', 'photos', 'drives', 'clutter']],
+  ['apps', 'Uygulamalar', 'Applications', ['apps', 'startup', 'leftovers']],
+  ['studio', 'Kurgu & Performans', 'Editing & Performance', ['rev4-ram', 'rev4-disks', 'rev4-projects', 'rev4-plugins', 'studio']]
 ];
+
 function setActiveNav(view) {
   state.currentView = view;
-  document.querySelector('.main-area').classList.toggle('is-overview', view==='smart');
+  document.querySelector('.main-area').classList.toggle('is-overview', view === 'smart');
   const en = state.settings?.language === 'en';
-  const group = sections.find(x=>x[3].includes(view));
-  const labels = en ? {smart:'Overview',ai:'AI caches',photos:'Similar photos',preflight:'Disk check',studio:'Projects',creative:'Adobe & video'} :
-    {smart:'Özet',ai:'AI önbellekleri',photos:'Benzer fotoğraflar',preflight:'Disk kontrolü',studio:'Projeler',creative:'Adobe ve video',junk:'Sistem',trash:'Çöp Kutusu',large:'Kopyalar',clutter:'İndirilenler',leftovers:'Kalıntılar',spacelens:'Alan Merceği',energy:'CPU'};
-  document.getElementById('sections').innerHTML = sections.map((row,i)=>
-    '<button class="nav-btn '+(row===group?'active':'')+'" data-view="'+row[3][0]+'"><span class="nav-icon">'+icon(i)+'</span>'+row[en?2:1]+'</button>').join('');
-  document.querySelector('[data-view="settings"]').classList.toggle('active',view==='settings');
-  document.getElementById('subnav').innerHTML = (group?.[3]||[]).map(key=>
-    '<button data-goto="'+key+'" aria-pressed="'+(view===key)+'">'+escapeHtml(labels[key]||t('nav.'+key))+'</button>').join('');
-  document.getElementById('topbar-title').textContent = group?.[en?2:1] || t('nav.settings');
+  const group = sections.find((x) => x[3].includes(view)) || (view === 'trash' ? sections[1] : null);
+  const labels = en
+    ? {
+        smart: 'Overview',
+        junk: 'System & App Cache',
+        creative: 'Adobe Cache',
+        'caches-reset': 'Reset All Caches',
+        'trash-history': 'Trash History & Restore',
+        spacelens: 'Space Lens',
+        large: 'Large & Duplicates',
+        photos: 'Similar Photos',
+        drives: 'File Move & Drives',
+        clutter: 'Downloads & Archives',
+        apps: 'Installed Apps',
+        startup: 'Startup Batch & Restore',
+        leftovers: 'App Leftovers',
+        'rev4-ram': 'RAM & 60s Perf',
+        'rev4-disks': 'Disk Map & Render Lock',
+        'rev4-projects': 'Project Map & AI Cache',
+        'rev4-plugins': 'Plugin Compare',
+        studio: 'Project Archive',
+      }
+    : {
+        smart: 'Özet',
+        junk: 'Sistem & Uygulama Önbelleği',
+        creative: 'Adobe Önbelleği',
+        'caches-reset': 'Tüm Önbellekleri Sıfırla',
+        'trash-history': 'Çöp Kutusu & Geri Alma',
+        spacelens: 'Alan Merceği',
+        large: 'Büyük & Kopya',
+        photos: 'Benzer Fotoğraflar',
+        drives: 'Dosya Taşıma',
+        clutter: 'İndirilenler',
+        apps: 'Yüklü Uygulamalar',
+        startup: 'Başlangıç Öğeleri',
+        leftovers: 'Uygulama Atıkları',
+        'rev4-ram': 'RAM & 60 sn Performans',
+        'rev4-disks': 'Disk Eşleme & Render Kilidi',
+        'rev4-projects': 'Proje Haritası & AI',
+        'rev4-plugins': 'Eklenti Karşılaştırma',
+        studio: 'Proje Arşivi',
+      };
+
+  document.getElementById('sections').innerHTML = sections
+    .map(
+      (row, i) =>
+        '<button class="nav-btn ' +
+        (row === group ? 'active' : '') +
+        '" data-view="' +
+        row[3][0] +
+        '"><span class="nav-icon">' +
+        icon(i) +
+        '</span>' +
+        row[en ? 2 : 1] +
+        '</button>'
+    )
+    .join('');
+  document.querySelector('[data-view="settings"]')?.classList.toggle('active', view === 'settings');
+
+  const subItems = group && group[3].length > 1 ? group[3] : [];
+  document.getElementById('subnav').innerHTML = subItems
+    .map(
+      (key) =>
+        '<button data-goto="' +
+        key +
+        '" aria-pressed="' +
+        (view === key) +
+        '">' +
+        escapeHtml(labels[key] || t('nav.' + key)) +
+        '</button>'
+    )
+    .join('');
+  document.getElementById('topbar-title').textContent = group?.[en ? 2 : 1] || t('nav.settings');
 }
 
 async function inspectTools(view) {
@@ -1596,44 +1712,38 @@ function resetViewRoot() {
 
 async function switchView(view) {
   setActiveNav(view);
-  resetViewRoot();
+  const root = resetViewRoot();
+  const rev4Ctx = {
+    api,
+    nativeBridge,
+    en: state.settings?.language === 'en',
+    escapeHtml,
+    formatBytes,
+    showToast,
+    openConfirmModal,
+    renderLoading,
+    renderLoadError,
+  };
   switch (view) {
-    case 'ai': case 'photos': case 'preflight': return inspectTools(view);
+    case 'photos': return inspectTools('photos');
     case 'smart': return loadSmartCare();
-    case 'junk': return loadCategoryView('junk', 'Sistem Önbellekleri', 'Tarayıcı, geliştirici ve uygulama önbellekleri (şifreler ve oturumlar korunur)');
-    case 'creative': return loadCategoryView('creative', 'Kurgu & Render Kalıntıları', 'Adobe Media Cache, Peak Files, After Effects, CapCut ve DaVinci önbellekleri (.prproj/.aep korunur)');
-    case 'privacy': return loadCategoryView('privacy', 'Gizlilik İzleri', 'Son kullanılan belge listeleri ve komut satırı geçmişi');
+    case 'junk': return loadCategoryView('junk', 'Sistem & Uygulama Önbelleği', 'Tarayıcı, geliştirici ve uygulama önbellekleri (şifreler ve oturumlar korunur)');
+    case 'creative': return loadCategoryView('creative', 'Adobe Önbelleği', 'Adobe Media Cache, Peak Files, After Effects, CapCut ve DaVinci önbellekleri (.prproj/.aep korunur)');
+    case 'caches-reset': return loadCachesResetView(root, rev4Ctx);
+    case 'trash-history': return loadTrashHistoryView(root, rev4Ctx);
     case 'clutter': return loadClutter();
     case 'trash': return loadTrash();
-    case 'security': return loadSecurity();
-    case 'startup': return loadStartup();
-    case 'maintenance': return loadMaintenance();
+    case 'startup': return loadStartupRev4View(root, rev4Ctx);
     case 'apps': return loadApps('installed');
     case 'leftovers': return loadApps('leftovers');
-    case 'extensions': return loadExtensions();
     case 'spacelens': return loadSpaceLens();
-    case 'energy': {
-      const root = document.getElementById('view-root');
-      root.innerHTML = '<div class="card"><h2>Enerji etkisi · CPU</h2><p>İşlemci yüküne göre tahmin. Grafik kartı, ekran ve gerçek pil tüketimi ölçülmez.</p><div id="energy-list">Ölçülüyor…</div></div>';
-      const list=root.querySelector('#energy-list');
-      async function refresh() {
-        if (!list.isConnected) return;
-        if (!document.hidden) {
-          try {
-            const data=await api('GET /api/process-load');
-            list.innerHTML='<p class="item-path">'+new Date(data.time).toLocaleTimeString()+' · 15 saniyede bir</p>'+
-              (data.items.map(([name,cpu])=>`<div class="item-row"><span>${escapeHtml(name)}</span><strong>%${cpu.toFixed(1)}</strong></div>`).join('')||'Ölçüm yok');
-          } catch(e) { list.textContent=e.message; }
-        }
-        if (list.isConnected) setTimeout(refresh,15000);
-      }
-      return refresh();
-    }
-    case 'history':
+    case 'rev4-ram': return loadStudioRamPerfView(root, rev4Ctx);
+    case 'rev4-disks': return loadStudioDisksRenderView(root, rev4Ctx);
+    case 'rev4-projects': return loadStudioProjectsAiView(root, rev4Ctx);
+    case 'rev4-plugins': return loadStudioPluginsView(root, rev4Ctx);
     case 'studio': {
-      const root = document.getElementById('view-root');
-      return studio(root, {api,nativeBridge,escapeHtml,showToast,formatBytes,openConfirmModal},view==='history')
-        .catch(err=>renderLoadError(root,err.message,()=>switchView(view)));
+      return studio(root, { api, nativeBridge, escapeHtml, showToast, formatBytes, openConfirmModal }, false)
+        .catch((err) => renderLoadError(root, err.message, () => switchView(view)));
     }
     case 'large': return loadLargeAndDuplicates();
     case 'drives': return loadDrives();
@@ -1641,6 +1751,28 @@ async function switchView(view) {
     default: return loadSmartCare();
   }
 }
+
+document.getElementById('btn-quick-lang')?.addEventListener('click', async () => {
+  const nextLang = state.settings?.language === 'en' ? 'tr' : 'en';
+  try {
+    state.settings = await api('POST /api/settings', { language: nextLang });
+  } catch {
+    state.settings = { ...(state.settings || {}), language: nextLang };
+  }
+  applyI18nLabels();
+  await switchView(state.currentView || 'smart');
+});
+
+document.getElementById('btn-quick-theme-mode')?.addEventListener('click', async () => {
+  const curPreset = THEME_PRESETS[state.settings?.themePreset] || THEME_PRESETS['obsidian-emerald'];
+  const nextPreset = curPreset.mode === 'dark' ? 'nordic-frost' : 'obsidian-emerald';
+  try {
+    state.settings = await api('POST /api/settings', { themePreset: nextPreset });
+  } catch {
+    state.settings = { ...(state.settings || {}), themePreset: nextPreset };
+  }
+  applyThemeToDocument(state.settings);
+});
 
 document.getElementById('quick-update')?.addEventListener('click', async e => {
   const btn = e.currentTarget;
