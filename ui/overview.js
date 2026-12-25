@@ -7,7 +7,11 @@ const shapes = [
 ];
 
 export function icon(i) {
-  return '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="' + (shapes[i] || shapes[0]) + '"/></svg>';
+  return '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="' + (shapes[i] || shapes[0]) + '"/></svg>';
+}
+
+function magnifierSvg() {
+  return '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>';
 }
 
 export function overview(stats, scan, en, fmt) {
@@ -30,6 +34,13 @@ export function overview(stats, scan, en, fmt) {
   <section class="disk-summary">
     <div class="disk-ring">
       <svg viewBox="0 0 200 200" aria-hidden="true">
+        <defs>
+          <linearGradient id="oerRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#c084fc"/>
+            <stop offset="55%" stop-color="#a855f7"/>
+            <stop offset="100%" stop-color="#38bdf8"/>
+          </linearGradient>
+        </defs>
         <circle cx="100" cy="100" r="88"/>
         <circle class="arc" cx="100" cy="100" r="88" pathLength="100" stroke-dasharray="${pct} 100" transform="rotate(-90 100 100)"/>
       </svg>
@@ -51,7 +62,7 @@ export function overview(stats, scan, en, fmt) {
       ? `<section class="scan-list">
     <div class="scan-title">
       <h2>${t('Tarama sonuçları', 'Scan results')}</h2>
-      <button class="btn btn-sm" data-scan>${t('Yeniden tara', 'Scan again')}</button>
+      <button class="btn btn-sm scan-again-btn" data-scan>${magnifierSvg()}<span>${t('Yeniden tara', 'Scan again')}</span></button>
     </div>
     <div class="scan-cards">
       ${rows
@@ -59,7 +70,7 @@ export function overview(stats, scan, en, fmt) {
           ([id, i, label, metric]) =>
             '<button class="scan-row" data-goto="' +
             id +
-            '"><span class="scan-row-icon">' +
+            '"><span class="scan-row-icon scan-row-icon-' + i + '">' +
             icon(i) +
             '</span><span class="scan-row-label">' +
             label +
@@ -72,7 +83,10 @@ export function overview(stats, scan, en, fmt) {
     <p>${t('Boyutlar taranan dosyaları gösterir. İncelemek için bir kategori seç.', 'Sizes include all scanned files. Choose a category to review.')}</p>
   </section>`
       : `<div class="scan-action">
-    <button class="btn btn-primary" data-scan>${t('Mac’i Tara', 'Scan Mac')}</button>
+    <button class="btn scan-hero-btn" data-scan>
+      <span class="scan-hero-icon">${magnifierSvg()}</span>
+      <span class="scan-hero-label">${t('Mac’i Tara', 'Scan Mac')}</span>
+    </button>
     <p>${t('Tarama sırasında hiçbir dosya silinmez.', 'Scanning does not delete files.')}</p>
   </div>`
   }

@@ -326,10 +326,28 @@ export async function openFullDiskAccessSettings() {
   return { ok: false, message: 'Tam Disk Erişimi yalnızca macOS içindir.' };
 }
 
-export async function revealInFileManager(targetPath) {
-  const abs = path.resolve(targetPath);
-  await safeExec('explorer.exe', [`/select,${abs}`], 5000);
-  return { ok: true, error: null };
+export async function revealInFileManager(targetPath, opts = {}) {
+  const raw = typeof targetPath === 'string' ? targetPath.trim() : '';
+  if (!raw) {
+    return {
+      ok: false,
+      missing: true,
+      path: '',
+      error: 'Dosya veya klasör bu konumda bulunamadı (silinmiş veya taşınmış olabilir).',
+    };
+  }
+  const abs = path.resolve(raw);
+  if (!fs.existsSync(abs)) {
+    return {
+      ok: false,
+      missing: true,
+      path: abs,
+      error: 'Dosya veya klasör bu konumda bulunamadı (silinmiş veya taşınmış olabilir).',
+    };
+  }
+  const execFn = typeof opts?.execFn === 'function' ? opts.execFn : safeExec;
+  await execFn('explorer.exe', [`/select,${abs}`], 5000);
+  return { ok: true, missing: false, path: abs, error: null };
 }
 
 /** Hem etkin (HKCU Run) hem duraklatılmış (OER DisabledRun) Windows başlangıç öğelerini listeler. */

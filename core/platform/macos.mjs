@@ -308,10 +308,33 @@ export async function openFullDiskAccessSettings() {
 }
 
 /** Dosya veya klasörü Finder'da gösterir. */
-export async function revealInFileManager(targetPath) {
-  const abs = path.resolve(targetPath);
-  const res = await safeExec('/usr/bin/open', ['-R', abs], 5000);
-  return { ok: res.ok, error: res.ok ? null : res.stderr };
+export async function revealInFileManager(targetPath, opts = {}) {
+  const raw = typeof targetPath === 'string' ? targetPath.trim() : '';
+  if (!raw) {
+    return {
+      ok: false,
+      missing: true,
+      path: '',
+      error: 'Dosya veya klasör bu konumda bulunamadı (silinmiş veya taşınmış olabilir).',
+    };
+  }
+  const abs = path.resolve(raw);
+  if (!fs.existsSync(abs)) {
+    return {
+      ok: false,
+      missing: true,
+      path: abs,
+      error: 'Dosya veya klasör bu konumda bulunamadı (silinmiş veya taşınmış olabilir).',
+    };
+  }
+  const execFn = typeof opts?.execFn === 'function' ? opts.execFn : safeExec;
+  const res = await execFn('/usr/bin/open', ['-R', abs], 5000);
+  return {
+    ok: Boolean(res?.ok),
+    missing: false,
+    path: abs,
+    error: res?.ok ? null : (res?.stderr || res?.error || 'Finder açılamadı.'),
+  };
 }
 
 /** macOS başlangıç ajanları (~/Library/LaunchAgents). */

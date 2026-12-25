@@ -67,7 +67,7 @@ import {
   scanSpaceLens,
   scanLargeAndDuplicates,
 } from './scanners.mjs';
-import { cleanPaths, cleanAdobeCaches, checkGitHubUpdate, installGitHubUpdate } from './cleaner.mjs';
+import { cleanPaths, cleanAdobeCaches, cleanDuplicateSelection, checkGitHubUpdate, installGitHubUpdate } from './cleaner.mjs';
 import { safeMovePath } from './file-ops.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -260,7 +260,9 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
     case 'POST /api/permissions/fda':
       return platform.openFullDiskAccessSettings();
     case 'POST /api/reveal':
-      return platform.revealInFileManager(payload.path);
+      return platform.revealInFileManager(payload?.path);
+    case 'POST /api/rev5/duplicates/clean':
+      return cleanDuplicateSelection(payload);
     case 'GET /api/update/check':
       return checkGitHubUpdate(manifest.version, manifest.githubRepo);
     case 'POST /api/update/install':

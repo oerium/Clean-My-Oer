@@ -604,100 +604,237 @@ export async function scanApps(opts = {}) {
   return { apps, totalBytes, totalAppBytes, totalCacheBytes };
 }
 
-/** Daha önce silinmiş uygulamaların geride bıraktığı yetim atıkları (Orphaned Leftovers) tarar. */
-export async function scanOrphanedLeftovers() {
+const LEFTOVER_NAMED_PROTECTIONS = [
+  { re: /umutcanfx/i, reason: 'UmutcanFX eklenti ve araç verisi korunuyor (silinirse kurgu/otomasyon eklentileri bozulabilir).' },
+  { re: /geoservices/i, reason: 'macOS GeoServices konum ve harita sistem verisi korunuyor.' },
+  { re: /velopack/i, reason: 'Velopack uygulama güncelleyici/paketleyici verisi korunuyor.' },
+  { re: /csxs/i, reason: 'Adobe CSXS / CEP eklenti altyapısı korunuyor.' },
+  { re: /airobin/i, reason: 'AIRobin yapay zeka / araç uygulama verisi korunuyor.' },
+];
+
+const LEFTOVER_APPLE_SYSTEM_TOKENS = [
+  'apple', 'comapple', 'icloud', 'clouddocs', 'crashreporter', 'mobilesync', 'syncservices',
+  'dock', 'finder', 'knowledge', 'addressbook', 'callhistory', 'calendars', 'contacts',
+  'mail', 'messages', 'safari', 'spotlight', 'terminal', 'xcode', 'system', 'sharedfilelist',
+  'metadata', 'quicklook', 'cloudkit', 'coreservices', 'launchservices', 'keychain',
+];
+
+const LEFTOVER_VENDOR_RUNTIME_TOKENS = [
+  'google', 'adobe', 'microsoft', 'mozilla', 'homebrew', 'node', 'npm', 'pip', 'python',
+  'swift', 'oer', 'temizlikrobotu', 'cleanmyoer', 'gemini', 'antigravity', 'cef', 'crashpad',
+  'electron', 'squirrel', 'sparkle', 'windows', 'temp',
+];
+
+const LEFTOVER_PLUGIN_RE = /(?:^|[^a-z0-9])(plug[-_ ]?ins?|cep|vst3?|components|audio|extensions|scripts|presets|luts|fonts)(?:$|[^a-z0-9])/i;
+const LEFTOVER_SENSITIVE_RE = /(license|licence|pref|setting|config|auth|token|keychain|wallet|credential|database|backup)/i;
+
+function classifyOrphanedLeftoverEntry({ name, fullPath, location, isDir, isSymlink, whitelist }) {
+  const lower = String(name || '').toLowerCase();
+  const norm = lower.replace(/\.plist$/i, '').replace(/[^a-z0-9]/g, '');
+
+  if (isSymlink) {
+    return { protected: true, cleanable: false, protectionReason: 'Sembolik bağ güvenlik nedeniyle korunuyor.' };
+  }
+
+  const prot = isPathProtectedForDeletion(fullPath, whitelist);
+  if (prot.protected) {
+    return { protected: true, cleanable: false, protectionReason: prot.reason || 'Korunan yol listesinde yer alıyor.' };
+  }
+
+  for (const rule of LEFTOVER_NAMED_PROTECTIONS) {
+    if (rule.re.test(name) || rule.re.test(fullPath)) {
+      return { protected: true, cleanable: false, protectionReason: rule.reason };
+    }
+  }
+
+  if (lower.startsWith('com.apple.') || LEFTOVER_APPLE_SYSTEM_TOKENS.some((t) => norm.includes(t))) {
+    return { protected: true, cleanable: false, protectionReason: 'Apple / macOS sistem bileşeni korunuyor.' };
+  }
+
+  if (lower.startsWith('group.') || lower.includes('shared') || lower.includes('common') || lower.includes('ortak')) {
+    return { protected: true, cleanable: false, protectionReason: 'Paylaşılan / ortak uygulama klasörü korunuyor.' };
+  }
+
+  if (LEFTOVER_PLUGIN_RE.test(name) || LEFTOVER_PLUGIN_RE.test(fullPath)) {
+    return { protected: true, cleanable: false, protectionReason: 'Eklenti, önayar veya bileşen klasörü (Plug-ins/CEP/VST/Components) korunuyor.' };
+  }
+
+  if (LEFTOVER_VENDOR_RUNTIME_TOKENS.some((t) => norm.includes(t))) {
+    return { protected: true, cleanable: false, protectionReason: 'Sistem, geliştirici veya üretici ortak verisi korunuyor.' };
+  }
+
+  const locLower = String(location || '').toLowerCase();
+  if (locLower === 'preferences' || lower.endsWith('.plist')) {
+    return { protected: true, cleanable: false, protectionReason: 'Uygulama ayar ve tercih verisi (Preferences) güvenlik nedeniyle korunuyor.' };
+  }
+
+  if (locLower === 'application support') {
+    return { protected: true, cleanable: false, protectionReason: 'Uygulama destek, lisans veya kullanıcı verisi (Application Support) güvenlik nedeniyle korunuyor.' };
+  }
+
+  if (locLower === 'containers') {
+    return { protected: true, cleanable: false, protectionReason: 'Uygulama kapsayıcı verisi (Containers) ayar veya belge içerebileceğinden korunuyor.' };
+  }
+
+  if (locLower !== 'caches') {
+    return { protected: true, cleanable: false, protectionReason: 'Yeniden üretilebilir önbellek dışında kalan belirsiz veri güvenlik nedeniyle korunuyor.' };
+  }
+
+  if (!isDir) {
+    return { protected: true, cleanable: false, protectionReason: 'Önbellek kökündeki tekil/belirsiz dosya güvenlik nedeniyle korunuyor.' };
+  }
+
+  if (norm.length < 4) {
+    return { protected: true, cleanable: false, protectionReason: 'Kısa ve belirsiz klasör adı güvenlik nedeniyle korunuyor.' };
+  }
+
+  if (LEFTOVER_SENSITIVE_RE.test(lower)) {
+    return { protected: true, cleanable: false, protectionReason: 'Ayar, tercih veya lisans verisi olabileceği için korunuyor.' };
+  }
+
+  return { protected: false, cleanable: true, protectionReason: null };
+}
+
+/** Daha önce silinmiş uygulamaların geride bıraktığı yetim atıkları (Orphaned Leftovers) sıkı koruma kurallarıyla tarar. */
+export async function scanOrphanedLeftovers(opts = {}) {
   const settings = loadSettings();
   const targets = platform.getScanTargets();
   const home = os.homedir();
 
   const installedTokens = new Set();
-  const appRoots = process.platform === 'darwin'
-    ? ['/Applications', '/System/Applications', path.join(home, 'Applications')]
-    : [targets.appsDir, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean);
+  if (Array.isArray(opts.installedApps)) {
+    for (const appName of opts.installedApps) {
+      if (typeof appName !== 'string' || !appName.trim()) continue;
+      const clean = appName.replace(/\.app$/i, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (clean.length >= 3) installedTokens.add(clean);
+    }
+  } else {
+    const appRoots = process.platform === 'darwin'
+      ? ['/Applications', '/System/Applications', path.join(home, 'Applications')]
+      : [targets.appsDir, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean);
 
-  for (const dir of appRoots) {
-    if (!fs.existsSync(dir)) continue;
-    try {
-      const entries = await fsp.readdir(dir);
-      for (const name of entries) {
-        const clean = name.replace(/\.app$/i, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (clean.length >= 3) installedTokens.add(clean);
-        if (process.platform === 'darwin' && name.endsWith('.app')) {
-          const id = await readBundleId(path.join(dir,name));
-          if (id) installedTokens.add(id.toLowerCase().replace(/[^a-z0-9]/g,''));
+    for (const dir of appRoots) {
+      if (!fs.existsSync(dir)) continue;
+      try {
+        const entries = await fsp.readdir(dir);
+        for (const name of entries) {
+          const clean = name.replace(/\.app$/i, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (clean.length >= 3) installedTokens.add(clean);
+          if (process.platform === 'darwin' && name.endsWith('.app')) {
+            const id = await readBundleId(path.join(dir, name));
+            if (id) installedTokens.add(id.toLowerCase().replace(/[^a-z0-9]/g, ''));
+          }
         }
+      } catch {
+        // Erişim yok
       }
-    } catch {
-      // Erişim yok
     }
   }
 
-  const systemSafeList = [
-    'apple', 'comapple', 'icloud', 'clouddocs', 'crashreporter', 'mobilesync', 'syncservices',
-    'dock', 'finder', 'knowledge', 'addressbook', 'callhistory', 'calendars', 'contacts',
-    'mail', 'messages', 'safari', 'spotlight', 'terminal', 'xcode', 'google', 'adobe',
-    'microsoft', 'mozilla', 'homebrew', 'node', 'npm', 'pip', 'python', 'swift', 'oer',
-    'temizlikrobotu', 'cleanmyoer', 'gemini', 'antigravity', 'system', 'sharedfilelist',
-    'cef', 'crashpad', 'metadata', 'fonts', 'audio', 'quicklook', 'windows', 'temp',
-  ];
+  const scanDirs = Array.isArray(opts.roots)
+    ? opts.roots
+        .map((r) => (typeof r === 'string' ? { label: path.basename(r), path: r } : r))
+        .filter((r) => r && typeof r.path === 'string' && r.path.trim())
+    : (process.platform === 'darwin'
+        ? [
+            { label: 'Application Support', path: path.join(home, 'Library', 'Application Support') },
+            { label: 'Caches', path: path.join(home, 'Library', 'Caches') },
+            { label: 'Preferences', path: path.join(home, 'Library', 'Preferences') },
+            { label: 'Containers', path: path.join(home, 'Library', 'Containers') },
+          ]
+        : (targets.appSupportDirs || []).map((p) => ({ label: path.basename(p), path: p })));
 
-  const scanDirs = process.platform === 'darwin'
-    ? [
-        { label: 'Application Support', path: path.join(home, 'Library', 'Application Support') },
-        { label: 'Caches', path: path.join(home, 'Library', 'Caches') },
-        { label: 'Preferences', path: path.join(home, 'Library', 'Preferences') },
-        { label: 'Containers', path: path.join(home, 'Library', 'Containers') },
-      ]
-    : (targets.appSupportDirs || []).map((p) => ({ label: path.basename(p), path: p }));
-
-  const leftovers = [];
+  const cleanableItems = [];
+  const protectedItems = [];
   let totalBytes = 0;
+  let cleanableBytes = 0;
 
   for (const dirInfo of scanDirs) {
     if (!fs.existsSync(dirInfo.path)) continue;
     try {
       const entries = await fsp.readdir(dirInfo.path, { withFileTypes: true });
-      for (const e of entries.slice(0, 180)) {
+      for (const e of entries.slice(0, 220)) {
         if (e.name.startsWith('.')) continue;
         const lower = e.name.toLowerCase();
-        if (e.isSymbolicLink() || lower.startsWith('com.apple.') || lower.startsWith('group.') || lower.includes('shared')) continue;
-
         const norm = lower.replace(/\.plist$/i, '').replace(/[^a-z0-9]/g, '');
-        if (norm.length < 4) continue;
-        if (systemSafeList.some((s) => norm.includes(s))) continue;
 
         let isInstalled = false;
-        for (const tok of installedTokens) {
-          if (norm.includes(tok) || tok.includes(norm)) {
-            isInstalled = true;
-            break;
+        if (norm.length >= 3) {
+          for (const tok of installedTokens) {
+            if (norm === tok || (norm.length >= 4 && tok.length >= 4 && (norm.includes(tok) || tok.includes(norm)))) {
+              isInstalled = true;
+              break;
+            }
           }
         }
         if (isInstalled) continue;
 
         const fullPath = path.join(dirInfo.path, e.name);
-        if (isPathProtectedForDeletion(fullPath, settings.whitelist).protected) continue;
+        const isSymlink = e.isSymbolicLink();
+        let modifiedAt = 0;
+        try {
+          modifiedAt = (await fsp.lstat(fullPath)).mtimeMs;
+        } catch {
+          continue;
+        }
 
-        const m = await measurePath(fullPath, { maxDepth: 3, maxEntries: 300 });
-        if (m.bytes <= 0) continue;
+        const m = isSymlink
+          ? { bytes: 0, logicalBytes: 0 }
+          : await measurePath(fullPath, { maxDepth: 3, maxEntries: 300 });
+        const bytes = m.bytes || m.logicalBytes || 0;
+        if (bytes <= 0 && !isSymlink) continue;
 
-        totalBytes += m.bytes;
-        leftovers.push({
+        const cls = classifyOrphanedLeftoverEntry({
+          name: e.name,
+          fullPath,
+          location: dirInfo.label,
+          isDir: e.isDirectory(),
+          isSymlink,
+          whitelist: settings.whitelist,
+        });
+
+        const item = {
           name: e.name,
           path: fullPath,
           location: dirInfo.label,
-          modifiedAt: (await fsp.lstat(fullPath)).mtimeMs,
-          bytes: m.bytes,
+          modifiedAt,
+          bytes,
           isDir: e.isDirectory(),
-        });
+          protected: cls.protected,
+          cleanable: cls.cleanable,
+          protectionReason: cls.protectionReason,
+        };
+
+        totalBytes += bytes;
+        if (cls.cleanable) {
+          cleanableBytes += bytes;
+          cleanableItems.push(item);
+        } else {
+          protectedItems.push(item);
+        }
       }
     } catch {
       // Erişim yok
     }
   }
 
-  leftovers.sort((a, b) => b.bytes - a.bytes);
-  return { totalBytes, count: leftovers.length, items: leftovers.slice(0, 80) };
+  cleanableItems.sort((a, b) => b.bytes - a.bytes);
+  protectedItems.sort((a, b) => b.bytes - a.bytes);
+
+  const visibleCleanable = cleanableItems.slice(0, 80);
+  const visibleProtected = protectedItems.slice(0, 80);
+  const items = [...visibleCleanable, ...visibleProtected];
+
+  return {
+    totalBytes,
+    cleanableBytes,
+    count: items.length,
+    cleanableCount: cleanableItems.length,
+    protectedCount: protectedItems.length,
+    items,
+    cleanableItems: visibleCleanable,
+    protectedItems: visibleProtected,
+  };
 }
 
 /** Eklentiler (Adobe CEP, VST3, AU, QuickLook). */
@@ -892,7 +1029,12 @@ export async function scanLargeAndDuplicates(opts = {}) {
           // Duplicate tespiti için 100 KB üzeri dosyaları boyut kovasına koy
           if (bytes >= 100 * 1024 && bytes <= 500 * 1024 * 1024) {
             if (!sizeBuckets.has(bytes)) sizeBuckets.set(bytes, []);
-            sizeBuckets.get(bytes).push(fullPath);
+            sizeBuckets.get(bytes).push({
+              path: fullPath,
+              name: e.name,
+              bytes,
+              mtimeMs: st.mtimeMs,
+            });
           }
         } catch {
           // Atla
@@ -907,26 +1049,29 @@ export async function scanLargeAndDuplicates(opts = {}) {
   // Yalnızca aynı boyutta 2+ dosya olan kovaları SHA-256 ile doğrula (hızlı ve kesin)
   const duplicates = [];
   let dupChecked = 0;
-  for (const [bytes, paths] of sizeBuckets.entries()) {
-    if (paths.length < 2 || dupChecked > 80) continue;
+  for (const [bytes, fileEntries] of sizeBuckets.entries()) {
+    if (fileEntries.length < 2 || dupChecked > 80) continue;
     const hashMap = new Map();
-    for (const p of paths) {
+    for (const fileInfo of fileEntries) {
       dupChecked++;
       try {
-        const h = await computeFileSha256(p);
+        const h = await computeFileSha256(fileInfo.path);
         if (!hashMap.has(h)) hashMap.set(h, []);
-        hashMap.get(h).push(p);
+        hashMap.get(h).push(fileInfo);
       } catch {
         // Okunamayan dosya atlanır
       }
     }
-    for (const [hash, matchedPaths] of hashMap.entries()) {
-      if (matchedPaths.length >= 2) {
+    for (const [hash, matchedFiles] of hashMap.entries()) {
+      if (matchedFiles.length >= 2) {
+        matchedFiles.sort((a, b) => a.mtimeMs - b.mtimeMs || a.path.localeCompare(b.path));
         duplicates.push({
-          sha256: hash.slice(0, 16),
+          groupId: `dup_${hash.slice(0, 16)}_${bytes}`,
+          sha256: hash,
+          hash,
           bytes,
-          wastedBytes: bytes * (matchedPaths.length - 1),
-          files: matchedPaths,
+          wastedBytes: bytes * (matchedFiles.length - 1),
+          files: matchedFiles,
         });
       }
     }

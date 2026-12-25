@@ -756,58 +756,207 @@ async function loadApps(tab = 'installed') {
   );
   try {
     if (tab === 'leftovers') {
+      const en = state.settings?.language === 'en';
       const data = await api('GET /api/scan/leftovers');
-      const items = data.items || [];
+      const items = (data.items || []).map((it, idx) => ({ ...it, _idx: idx }));
+
+      const isCleanableLeftover = (it) => {
+        if (it.protected === true) return false;
+        if (typeof it.cleanable === 'boolean') return it.cleanable;
+        return it.location === 'Caches' && String(it.name || '').split('.').length >= 3;
+      };
+
+      const getProtectReason = (it) => {
+        if (it.protectReason || it.reason) return it.protectReason || it.reason;
+        const lower = String(it.name || '').toLowerCase();
+        if (lower.includes('umutcanfx')) return en ? 'Protected plugin/studio data (Application Support)' : 'Korunan kurgu/eklenti verisi (Application Support)';
+        if (lower.includes('geoservices')) return en ? 'macOS location/maps system service cache' : 'macOS konum/harita sistem servisi verisi';
+        if (lower.includes('velopack')) return en ? 'Desktop app updater framework data' : 'Masaüstü uygulama güncelleyici altyapısı';
+        if (lower.includes('csxs')) return en ? 'Adobe CEP/CSXS extension runtime' : 'Adobe CEP/CSXS eklenti çalışma alanı';
+        if (lower.includes('airobin')) return en ? 'Active helper/plugin support folder' : 'Aktif yardımcı/eklenti destek klasörü';
+        if (it.location === 'Application Support') return en ? 'Application Support may hold user settings, presets, or licenses' : 'Application Support kullanıcı ayarları, preset veya lisans içerebilir';
+        if (it.location === 'Preferences') return en ? 'Preferences (.plist) kept for safety — inspect in Finder' : 'Tercih dosyaları güvenlik için korunur — Finder’da inceleyin';
+        if (it.location === 'Containers') return en ? 'Sandboxed app container — inspect before manual removal' : 'Korumalı uygulama konteyneri — manuel inceleme gerektirir';
+        return en ? 'Protected for safety — inspect in Finder' : 'Güvenlik için korunuyor — Finder’da inceleyin';
+      };
+
+      const cleanableItems = items.filter((it) => isCleanableLeftover(it));
+      const protectedItems = items.filter((it) => !isCleanableLeftover(it));
+      const selectedIdx = new Set();
+
+      const renderLeftoverRow = (it, cleanable) => {
+        const dateStr = it.modifiedAt ? new Date(it.modifiedAt).toLocaleDateString() : '—';
+        return `
+          <div class="item-row r5-leftover-row" data-idx="${it._idx}" style="align-items:center;">
+            <label class="item-left" style="cursor:pointer;">
+              <input type="checkbox" class="leftover-check" data-idx="${it._idx}" data-path="${escapeHtml(it.path)}" data-bytes="${it.bytes || 0}" data-cleanable="${cleanable ? '1' : '0'}" ${selectedIdx.has(it._idx) ? 'checked' : ''} />
+              <div style="min-width:0;">
+                <div class="item-name">
+                  ${escapeHtml(it.name)}
+                  <span class="pill">${escapeHtml(it.location || 'Library')}</span>
+                  ${cleanable
+                    ? `<span class="rev4-badge rev4-badge-ok">${en ? 'Cleanable Cache' : 'Temizlenebilir'}</span>`
+                    : `<span class="rev4-badge rev4-badge-protected">${en ? 'Protected / Inspect' : 'Korunan / İnceleme'}</span>`}
+                  <span style="color:var(--muted);font-weight:400;font-size:12px;">· ${escapeHtml(dateStr)}</span>
+                </div>
+                <div class="item-path">${escapeHtml(it.path)}</div>
+                ${!cleanable ? `<div class="r5-reason-tag">⚑ ${escapeHtml(getProtectReason(it))}</div>` : ''}
+              </div>
+            </label>
+            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+              <span class="item-size">${formatBytes(it.bytes)}</span>
+              <button type="button" class="btn btn-sm r5-reveal-btn" data-path="${escapeHtml(it.path)}">${en ? 'Reveal in Finder' : 'Finder’da Göster'}</button>
+            </div>
+          </div>
+        `;
+      };
+
       root.innerHTML = `
-        <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:12px;flex-wrap:wrap;">
           <div>
-            <h2 style="margin:0 0 4px 0;font-size:18px;">Uygulama Kaldırıcı &amp; Silinmiş Uygulama Atıkları</h2>
-            <div style="color:var(--muted);font-size:13px;">Adı kurulu bir uygulamayla eşleşmeyen adaylar. Yalnızca uygulama kimliği biçimindeki önbellekler seçilebilir. <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong> (${items.length} öğe)</div>
+            <h2 style="margin:0 0 4px 0;font-size:18px;">${en ? 'App Uninstaller & App Leftovers' : 'Uygulama Kaldırıcı &amp; Silinmiş Uygulama Atıkları'}</h2>
+            <div style="color:var(--muted);font-size:13px;">${en
+              ? 'Every row can be selected to inspect in Finder. Only safe cleanable caches are eligible for cleanup.'
+              : 'Her satır inceleme için seçilebilir ve Finder’da açılabilir. Yalnızca güvenli önbellekler temizlemeye gönderilir.'}
+              <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong> (${items.length} ${en ? 'items' : 'öğe'})
+            </div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn btn-sm" id="tab-installed">Kurulu Uygulamalar</button>
-            <button class="btn btn-sm btn-primary" id="tab-leftovers">Silinmiş Uygulama Atıkları</button>
-            <button class="btn btn-sm btn-danger" id="btn-clean-leftovers" ${items.length === 0 ? 'disabled' : ''}>Seçilen Atıkları Temizle</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button class="btn btn-sm" id="tab-installed">${en ? 'Installed Apps' : 'Kurulu Uygulamalar'}</button>
+            <button class="btn btn-sm btn-primary" id="tab-leftovers">${en ? 'App Leftovers' : 'Silinmiş Uygulama Atıkları'}</button>
           </div>
         </div>
-        <div class="item-list">
-          ${items.length === 0
-            ? '<div class="card" style="color:var(--muted);text-align:center;">Silinmiş uygulamalardan kalan yetim atık tespit edilmedi.</div>'
-            : items.map((it) => `
-                <label class="item-row">
-                  <div class="item-left">
-                    <input type="checkbox" class="leftover-check" ${it.location==="Caches" && it.name.split('.').length>=3?"":"disabled"} data-path="${escapeHtml(it.path)}" data-bytes="${it.bytes}" />
-                    <div style="min-width:0;">
-                      <div class="item-name">${escapeHtml(it.name)} <span class="pill">${escapeHtml(it.location)}</span> · ${new Date(it.modifiedAt).toLocaleDateString()}</div>
-                      <div class="item-path">${escapeHtml(it.path)}</div>
-                    </div>
-                  </div>
-                  <div class="item-size">${formatBytes(it.bytes)}</div>
-                </label>
-              `).join('')}
+
+        <div class="r5-summary-bar" id="leftovers-summary-bar">
+          <div class="r5-summary-metrics">
+            <span id="leftovers-inspect-stat"></span>
+            <span class="r5-summary-sep"></span>
+            <span id="leftovers-eligible-stat"></span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-sm" id="btn-reveal-selected-leftovers">${en ? 'Reveal Selected in Finder' : 'Seçilenleri Finder’da Göster'}</button>
+            <span id="leftovers-action-slot"></span>
+          </div>
         </div>
+
+        ${items.length === 0
+          ? `<div class="card" style="color:var(--muted);text-align:center;">${en ? 'No orphaned app leftovers detected.' : 'Silinmiş uygulamalardan kalan yetim atık tespit edilmedi.'}</div>`
+          : `
+            <div class="r5-group-header">
+              <h3>${en ? 'Safe Cleanable Caches' : 'Güvenli Temizlenebilir Önbellekler'} (${cleanableItems.length})</h3>
+              ${cleanableItems.length > 0 ? `<button type="button" class="btn btn-sm" id="btn-select-cleanable-leftovers">${en ? 'Select Cleanable' : 'Temizlenebilirleri Seç'}</button>` : ''}
+            </div>
+            <div class="item-list">
+              ${cleanableItems.length === 0
+                ? `<div class="card" style="color:var(--muted);font-size:13px;">${en ? 'No safe cleanable caches found in this scan.' : 'Bu taramada güvenli temizlenebilir önbellek bulunmadı.'}</div>`
+                : cleanableItems.map((it) => renderLeftoverRow(it, true)).join('')}
+            </div>
+
+            <div class="r5-group-header">
+              <h3>${en ? 'Protected & Inspection Items' : 'Korunan &amp; İnceleme Öğeleri'} (${protectedItems.length})</h3>
+              <span class="rev4-badge rev4-badge-protected">${en ? 'Never auto-deleted' : 'Otomatik silinmez'}</span>
+            </div>
+            <div class="item-list">
+              ${protectedItems.length === 0
+                ? `<div class="card" style="color:var(--muted);font-size:13px;">${en ? 'No protected leftover items.' : 'Korunan inceleme öğesi yok.'}</div>`
+                : protectedItems.map((it) => renderLeftoverRow(it, false)).join('')}
+            </div>
+          `}
       `;
-      root.querySelector('#tab-installed')?.addEventListener('click', () => loadApps('installed'));
-      root.querySelector('#tab-leftovers')?.addEventListener('click', () => loadApps('leftovers'));
-      root.querySelector('#btn-clean-leftovers')?.addEventListener('click', () => {
-        const checked = Array.from(root.querySelectorAll('.leftover-check:checked')).map((el) => ({
-          path: el.dataset.path,
-          bytes: Number(el.dataset.bytes || 0),
-        }));
-        if (!checked.length) return showToast('Önce temizlenecek atıkları seçin.', 'warn');
-        openConfirmModal({
-          title: 'Silinmiş Uygulama Atıklarını Temizle',
-          description: `Seçili ${checked.length} yetim kalıntı öğesi işlenecek.`,
-          items: checked,
-          confirmLabel: 'Atıkları Temizle',
-          onConfirm: async () => {
-            const res = await api('POST /api/clean', { paths: checked.map((c) => c.path), mode: 'trash' });
-            const skipMsg = res.skippedCount > 0 ? ` (${res.skippedCount} kilitli öğe atlandı)` : '';
-            showToast(`${res.cleanedCount} atık temizlendi — ${formatBytes(res.freedBytes)} Çöp Kutusuna taşındı${skipMsg}.`);
-            await loadApps('leftovers');
-          },
+
+      const updateLeftoverSummary = () => {
+        const checkedItems = items.filter((it) => selectedIdx.has(it._idx));
+        const checkedBytes = checkedItems.reduce((s, it) => s + Number(it.bytes || 0), 0);
+        const eligibleSelected = checkedItems.filter((it) => isCleanableLeftover(it));
+        const eligibleBytes = eligibleSelected.reduce((s, it) => s + Number(it.bytes || 0), 0);
+
+        const inspectEl = root.querySelector('#leftovers-inspect-stat');
+        const eligibleEl = root.querySelector('#leftovers-eligible-stat');
+        const actionSlot = root.querySelector('#leftovers-action-slot');
+        const revealSelBtn = root.querySelector('#btn-reveal-selected-leftovers');
+
+        if (inspectEl) {
+          inspectEl.innerHTML = en
+            ? `Selected (inspect): <strong>${checkedItems.length} items · ${formatBytes(checkedBytes)}</strong>`
+            : `Seçilen (inceleme): <strong>${checkedItems.length} öğe · ${formatBytes(checkedBytes)}</strong>`;
+        }
+        if (eligibleEl) {
+          eligibleEl.innerHTML = en
+            ? `Eligible to clean: <strong style="color:${eligibleSelected.length > 0 ? 'var(--accent)' : 'var(--muted)'};">${eligibleSelected.length} items · ${formatBytes(eligibleBytes)}</strong>`
+            : `Temizlenebilir uygun: <strong style="color:${eligibleSelected.length > 0 ? 'var(--accent)' : 'var(--muted)'};">${eligibleSelected.length} öğe · ${formatBytes(eligibleBytes)}</strong>`;
+        }
+        if (revealSelBtn) {
+          revealSelBtn.disabled = checkedItems.length === 0;
+        }
+        if (actionSlot) {
+          if (cleanableItems.length === 0) {
+            actionSlot.innerHTML = `<span class="r5-info-badge">${en ? 'No eligible cleanable items — inspect in Finder only' : 'Temizlenebilir uygun öğe yok — yalnızca inceleme'}</span>`;
+          } else if (eligibleSelected.length === 0) {
+            actionSlot.innerHTML = `<span class="r5-info-badge">${en ? 'Select a safe cache to clean (protected items are skipped)' : 'Temizlemek için güvenli önbellek seçin (korunanlar silinmez)'}</span>`;
+          } else {
+            actionSlot.innerHTML = `<button type="button" class="btn btn-sm btn-danger" id="btn-clean-leftovers">${en
+              ? `Clean ${eligibleSelected.length} Eligible (${formatBytes(eligibleBytes)})`
+              : `Uygun ${eligibleSelected.length} Önbelleği Temizle (${formatBytes(eligibleBytes)})`}</button>`;
+            actionSlot.querySelector('#btn-clean-leftovers')?.addEventListener('click', () => {
+              const skippedProtectedCount = checkedItems.length - eligibleSelected.length;
+              openConfirmModal({
+                title: en ? 'Clean Eligible App Leftover Caches' : 'Uygun Uygulama Önbelleklerini Temizle',
+                description: en
+                  ? `Only ${eligibleSelected.length} eligible safe cache item(s) will be moved to Trash.`
+                  : `Yalnızca uygun ${eligibleSelected.length} güvenli önbellek öğesi Çöp Kutusuna taşınacak.`,
+                summary: {
+                  scope: en ? 'Safe Cleanable Caches' : 'Güvenli Önbellekler',
+                  count: `${eligibleSelected.length}`,
+                  size: formatBytes(eligibleBytes),
+                  protectedCount: `${skippedProtectedCount}`,
+                  note: skippedProtectedCount > 0
+                    ? (en ? `${skippedProtectedCount} selected protected item(s) are excluded from deletion.` : `Seçili ${skippedProtectedCount} korunan öğe silme listesine dahil edilmedi.`)
+                    : '',
+                },
+                items: eligibleSelected.map((c) => ({ path: c.path, bytes: c.bytes })),
+                confirmLabel: en ? 'Move Eligible to Trash' : 'Uygunları Çöp Kutusuna Taşı',
+                onConfirm: async () => {
+                  const res = await api('POST /api/clean', { paths: eligibleSelected.map((c) => c.path), mode: 'trash' });
+                  const skipMsg = res.skippedCount > 0 ? ` (${res.skippedCount} ${en ? 'locked items skipped' : 'kilitli öğe atlandı'})` : '';
+                  showToast(`${res.cleanedCount} ${en ? 'items cleaned' : 'atık temizlendi'} — ${formatBytes(res.freedBytes)} ${en ? 'moved to Trash' : 'Çöp Kutusuna taşındı'}${skipMsg}.`);
+                  await loadApps('leftovers');
+                },
+              });
+            });
+          }
+        }
+      };
+
+      root.querySelectorAll('.leftover-check').forEach((cb) => {
+        cb.addEventListener('change', () => {
+          const idx = Number(cb.dataset.idx);
+          if (cb.checked) selectedIdx.add(idx);
+          else selectedIdx.delete(idx);
+          updateLeftoverSummary();
         });
       });
+
+      root.querySelector('#btn-select-cleanable-leftovers')?.addEventListener('click', () => {
+        for (const it of cleanableItems) selectedIdx.add(it._idx);
+        root.querySelectorAll('.leftover-check[data-cleanable="1"]').forEach((cb) => { cb.checked = true; });
+        updateLeftoverSummary();
+      });
+
+      root.querySelector('#btn-reveal-selected-leftovers')?.addEventListener('click', async () => {
+        const checkedItems = items.filter((it) => selectedIdx.has(it._idx));
+        if (!checkedItems.length) return showToast(en ? 'Select at least one item to reveal.' : 'Finder’da göstermek için en az bir öğe seçin.', 'warn');
+        for (const it of checkedItems.slice(0, 5)) {
+          await revealPathSafely(it.path);
+        }
+        if (checkedItems.length > 5) {
+          showToast(en ? `Revealed first 5 of ${checkedItems.length} selected items in Finder.` : `Seçili ${checkedItems.length} öğeden ilk 5’i Finder’da gösterildi.`, 'info');
+        }
+      });
+
+      bindRevealButtons(root);
+      updateLeftoverSummary();
+      root.querySelector('#tab-installed')?.addEventListener('click', () => loadApps('installed'));
+      root.querySelector('#tab-leftovers')?.addEventListener('click', () => loadApps('leftovers'));
       return;
     }
 
@@ -1013,42 +1162,237 @@ async function loadExtensions() {
   }
 }
 
-/** İnteraktif SVG Sunburst + Klasör Barları + Collector Sepeti (Space Lens). */
+/** İnteraktif Baloncuk Görünümü + Sunburst Liste + Collector Sepeti (Space Lens Rev5). */
 async function loadSpaceLens(dirPath = null) {
   const root = document.getElementById('view-root');
-  renderLoading(root, 'Alan Merceği disk haritası hesaplanıyor...');
+  const en = state.settings?.language === 'en';
+  renderLoading(root, en ? 'Calculating Space Lens disk map...' : 'Alan Merceği disk haritası hesaplanıyor...');
   try {
     const data = await api('GET /api/spacelens', {}, dirPath ? { path: dirPath } : {});
     const entries = data.entries || [];
-    const palette = ['#10B981', '#06B6D4', '#3B82F6', '#8B5CF6', '#F59E0B', '#EC4899', '#14B8A6', '#6366F1'];
+    const palette = [
+      ['#7c3aed', '#a855f7'],
+      ['#0284c7', '#38bdf8'],
+      ['#059669', '#34d399'],
+      ['#d97706', '#fbbf24'],
+      ['#db2777', '#f472b6'],
+      ['#4f46e5', '#818cf8'],
+      ['#0d9488', '#2dd4bf'],
+      ['#9333ea', '#c084fc'],
+    ];
+    const solidPalette = ['#a855f7', '#38bdf8', '#34d399', '#fbbf24', '#f472b6', '#818cf8', '#2dd4bf', '#c084fc'];
 
-    // Sunburst halka dilimleri (top 8)
+    if (!state.spaceLensViewMode) state.spaceLensViewMode = 'bubble';
+    let selectedEntry = entries[0] || null;
+
+    const inaccessibleCount = Number(data.inaccessibleCount ?? data.skippedDirs ?? (data.inaccessiblePaths || []).length ?? 0);
+    const hasPartial = Boolean(data.truncated || data.partial || entries.some((e) => e.truncated) || inaccessibleCount > 0);
+
+    // Sunburst halka dilimleri (top 8 — Liste Görünümü için)
     const topSlices = entries.slice(0, 8);
     const totalTop = topSlices.reduce((a, b) => a + b.bytes, 0) || 1;
-    // F-13: küçük dilimler en az %2 görünür, ardından toplam tam 1.0'a normalize edilir (2π taşması yok)
     const rawFracs = topSlices.map((e) => Math.max(0.02, e.bytes / totalTop));
     const fracSum = rawFracs.reduce((a, b) => a + b, 0) || 1;
     let angle = -Math.PI / 2;
     const svgPaths = topSlices.length === 1
-      ? `<circle cx="130" cy="130" r="87" fill="none" stroke="${palette[0]}" stroke-width="50" class="sun-slice" data-path="${escapeHtml(topSlices[0].path)}" data-isdir="${topSlices[0].isDir ? '1' : '0'}"><title>${escapeHtml(topSlices[0].name)} (${formatBytes(topSlices[0].bytes)})</title></circle>`
+      ? `<circle cx="130" cy="130" r="87" fill="none" stroke="${solidPalette[0]}" stroke-width="50" class="sun-slice" data-path="${escapeHtml(topSlices[0].path)}" data-isdir="${topSlices[0].isDir ? '1' : '0'}"><title>${escapeHtml(topSlices[0].name)} (${formatBytes(topSlices[0].bytes)})</title></circle>`
       : topSlices.map((e, i) => {
-      const frac = rawFracs[i] / fracSum;
-      const nextAngle = angle + frac * Math.PI * 2;
-      const rOut = 112; const rIn = 62;
-      const cx = 130; const cy = 130;
-      const x1 = cx + rOut * Math.cos(angle); const y1 = cy + rOut * Math.sin(angle);
-      const x2 = cx + rOut * Math.cos(nextAngle); const y2 = cy + rOut * Math.sin(nextAngle);
-      const x3 = cx + rIn * Math.cos(nextAngle); const y3 = cy + rIn * Math.sin(nextAngle);
-      const x4 = cx + rIn * Math.cos(angle); const y4 = cy + rIn * Math.sin(angle);
-      const largeArc = frac > 0.5 ? 1 : 0;
-      const d = `M ${x1} ${y1} A ${rOut} ${rOut} 0 ${largeArc} 1 ${x2} ${y2} L ${x3} ${y3} A ${rIn} ${rIn} 0 ${largeArc} 0 ${x4} ${y4} Z`;
-      angle = nextAngle;
-      return `<path d="${d}" fill="${palette[i % palette.length]}" stroke="var(--bg)" stroke-width="2" class="sun-slice" data-path="${escapeHtml(e.path)}" data-isdir="${e.isDir ? '1' : '0'}"><title>${escapeHtml(e.name)} (${formatBytes(e.bytes)})</title></path>`;
-    }).join('');
+          const frac = rawFracs[i] / fracSum;
+          const nextAngle = angle + frac * Math.PI * 2;
+          const rOut = 112; const rIn = 62;
+          const cx = 130; const cy = 130;
+          const x1 = cx + rOut * Math.cos(angle); const y1 = cy + rOut * Math.sin(angle);
+          const x2 = cx + rOut * Math.cos(nextAngle); const y2 = cy + rOut * Math.sin(nextAngle);
+          const x3 = cx + rIn * Math.cos(nextAngle); const y3 = cy + rIn * Math.sin(nextAngle);
+          const x4 = cx + rIn * Math.cos(angle); const y4 = cy + rIn * Math.sin(angle);
+          const largeArc = frac > 0.5 ? 1 : 0;
+          const d = `M ${x1} ${y1} A ${rOut} ${rOut} 0 ${largeArc} 1 ${x2} ${y2} L ${x3} ${y3} A ${rIn} ${rIn} 0 ${largeArc} 0 ${x4} ${y4} Z`;
+          angle = nextAngle;
+          return `<path d="${d}" fill="${solidPalette[i % solidPalette.length]}" stroke="var(--bg)" stroke-width="2" class="sun-slice" data-path="${escapeHtml(e.path)}" data-isdir="${e.isDir ? '1' : '0'}"><title>${escapeHtml(e.name)} (${formatBytes(e.bytes)})</title></path>`;
+        }).join('');
 
-    const inaccessibleCount = Number(data.inaccessibleCount ?? data.skippedDirs ?? (data.inaccessiblePaths || []).length ?? 0);
-    const hasPartial = Boolean(data.truncated || data.partial || entries.some((e) => e.truncated) || inaccessibleCount > 0);
-    const en = state.settings?.language === 'en';
+    const refreshCollectorButton = () => {
+      const btn = root.querySelector('#btn-sl-clean-collector');
+      if (!btn) return;
+      btn.disabled = state.collector.length === 0;
+      btn.textContent = `${en ? 'Clean Collector' : 'Sepeti Temizle'} (${state.collector.length})`;
+    };
+
+    const toggleCollectorPath = (p, bytes) => {
+      const idx = state.collector.findIndex((x) => x.path === p);
+      if (idx >= 0) {
+        state.collector.splice(idx, 1);
+        return false;
+      }
+      state.collector.push({ path: p, bytes: Number(bytes || 0) });
+      return true;
+    };
+
+    const renderSpaceLensBody = () => {
+      const mode = state.spaceLensViewMode;
+      const bodyEl = root.querySelector('#sl-view-body');
+      if (!bodyEl) return;
+
+      root.querySelectorAll('.sl-mode-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mode === mode);
+      });
+
+      if (mode === 'bubble') {
+        const bubbleEntries = entries.slice(0, 18);
+        const maxBytes = Math.max(1, ...bubbleEntries.map((e) => Number(e.bytes || 0)));
+
+        const renderDetailPanel = (entry) => {
+          if (!entry) {
+            return `<div class="sl-bubble-detail"><div style="color:var(--muted);font-size:13px;">${en ? 'Select a bubble to inspect its path and size.' : 'Yolunu ve boyutunu incelemek için bir baloncuğa tıklayın.'}</div></div>`;
+          }
+          const inCol = state.collector.some((x) => x.path === entry.path);
+          return `
+            <div class="sl-bubble-detail" id="sl-bubble-detail">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+                <div style="min-width:0;">
+                  <div style="font-size:16px;font-weight:700;word-break:break-word;">${entry.isDir ? '📁' : '📄'} ${escapeHtml(entry.name)}</div>
+                  <div style="font-size:12px;color:var(--muted);margin-top:2px;">${entry.isDir ? (en ? 'Folder' : 'Klasör') : (en ? 'File' : 'Dosya')} · ${entry.percent}% ${en ? 'of current view' : 'mevcut görünüm payı'}</div>
+                </div>
+                <strong style="font-size:17px;color:var(--accent);flex-shrink:0;">${formatBytes(entry.bytes)}</strong>
+              </div>
+              <div class="sl-detail-path">${escapeHtml(entry.path)}</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                ${entry.isDir ? `<button type="button" class="btn btn-sm btn-primary" id="sl-detail-open">${en ? 'Open Folder' : 'İçine Gir'}</button>` : ''}
+                <button type="button" class="btn btn-sm r5-reveal-btn" data-path="${escapeHtml(entry.path)}">${en ? 'Reveal in Finder' : 'Finder’da Göster'}</button>
+                ${entry.cloudOnly
+                  ? `<span class="pill">${en ? 'Cloud Only' : 'Bulutta'}</span>`
+                  : `<button type="button" class="btn btn-sm" id="sl-detail-collect">${inCol ? (en ? '− Remove from Collector' : '− Sepetten Çıkar') : (en ? '+ Add to Collector' : '+ Sepet')}</button>`}
+              </div>
+              <div style="font-size:11.5px;color:var(--muted);">${en ? 'Tip: Click a bubble to inspect, double-click a folder bubble to drill in.' : 'İpucu: İncelemek için tıklayın, klasörün içine girmek için çift tıklayın.'}</div>
+            </div>
+          `;
+        };
+
+        bodyEl.innerHTML = `
+          <div class="sl-bubble-layout">
+            <div class="sl-bubble-stage">
+              ${bubbleEntries.length === 0
+                ? `<div style="color:var(--muted);font-size:13px;">${en ? 'This folder is empty.' : 'Bu klasör boş.'}</div>`
+                : bubbleEntries.map((e, i) => {
+                    const ratio = Math.sqrt(Math.max(0.03, Number(e.bytes || 0) / maxBytes));
+                    const sizePx = Math.round(74 + ratio * 102);
+                    const [c1, c2] = palette[i % palette.length];
+                    const isSel = selectedEntry && selectedEntry.path === e.path;
+                    return `
+                      <button type="button" class="sl-bubble ${isSel ? 'selected' : ''}" data-idx="${i}" title="${escapeHtml(e.name)} — ${formatBytes(e.bytes)} (${e.percent}%)" style="width:${sizePx}px;height:${sizePx}px;background:radial-gradient(circle at 30% 25%, ${c2}, ${c1} 75%);">
+                        <span class="sl-bubble-name">${e.isDir ? '📁 ' : ''}${escapeHtml(e.name)}</span>
+                        <span class="sl-bubble-size">${formatBytes(e.bytes)}</span>
+                        ${sizePx >= 104 ? `<span class="sl-bubble-pct">${e.percent}%</span>` : ''}
+                      </button>
+                    `;
+                  }).join('')}
+            </div>
+            <div id="sl-detail-wrap">${renderDetailPanel(selectedEntry)}</div>
+          </div>
+        `;
+
+        const bindDetailActions = () => {
+          const detailWrap = bodyEl.querySelector('#sl-detail-wrap');
+          if (!detailWrap || !selectedEntry) return;
+          bindRevealButtons(detailWrap);
+          detailWrap.querySelector('#sl-detail-open')?.addEventListener('click', () => {
+            if (selectedEntry?.isDir) loadSpaceLens(selectedEntry.path);
+          });
+          detailWrap.querySelector('#sl-detail-collect')?.addEventListener('click', (ev) => {
+            const added = toggleCollectorPath(selectedEntry.path, selectedEntry.bytes);
+            ev.currentTarget.textContent = added
+              ? (en ? '− Remove from Collector' : '− Sepetten Çıkar')
+              : (en ? '+ Add to Collector' : '+ Sepet');
+            refreshCollectorButton();
+          });
+        };
+
+        bodyEl.querySelectorAll('.sl-bubble').forEach((btn) => {
+          const entry = bubbleEntries[Number(btn.dataset.idx)];
+          btn.addEventListener('click', () => {
+            selectedEntry = entry;
+            bodyEl.querySelectorAll('.sl-bubble').forEach((x) => x.classList.toggle('selected', x === btn));
+            const detailWrap = bodyEl.querySelector('#sl-detail-wrap');
+            if (detailWrap) {
+              detailWrap.innerHTML = renderDetailPanel(selectedEntry);
+              bindDetailActions();
+            }
+          });
+          btn.addEventListener('dblclick', () => {
+            if (entry?.isDir) loadSpaceLens(entry.path);
+          });
+        });
+
+        bindDetailActions();
+        return;
+      }
+
+      // Liste + Sunburst Görünümü
+      bodyEl.innerHTML = `
+        <div class="spacelens-layout">
+          <div class="sunburst-box">
+            <svg width="260" height="260" viewBox="0 0 260 260">
+              ${svgPaths}
+              <text x="130" y="126" text-anchor="middle" fill="var(--text)" font-size="18" font-weight="800">${formatBytes(data.totalBytes)}</text>
+              <text x="130" y="146" text-anchor="middle" fill="var(--muted)" font-size="11">${en ? 'Local Disk Usage' : 'Yerel Disk Kullanımı'}</text>
+            </svg>
+            <div style="font-size:12px;color:var(--muted);margin-top:8px;">${en ? 'Click folders to drill in or add items to the Collector.' : 'Klasörlere tıklayarak derinlemesine inebilir veya Sepete ekleyebilirsiniz.'}</div>
+          </div>
+
+          <div class="item-list">
+            ${entries.map((e, i) => `
+              <div class="item-row">
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span style="width:10px;height:10px;border-radius:99px;background:${solidPalette[i % solidPalette.length]};flex-shrink:0;"></span>
+                    <span class="item-name">${e.isDir ? '📁' : '📄'} ${escapeHtml(e.name)}</span>
+                    <span class="pill">${e.percent}%</span>
+                    ${e.cloudBytes > 0 ? `<span class="pill">${en ? 'Cloud:' : 'Bulut:'} ${formatBytes(e.cloudBytes)}</span>` : ''}
+                    ${e.truncated ? `<span class="pill pill-warn" title="${en ? 'Large folder reached scan cap' : 'Çok büyük klasör tarama sınırına ulaştı'}">${en ? 'Partial' : 'Kısmi'}</span>` : ''}
+                  </div>
+                  <div class="progress-track" style="margin-top:6px;"><div class="progress-fill" style="width:${Math.max(2, e.percent)}%"></div></div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="item-size">${formatBytes(e.bytes)}</span>
+                  ${e.isDir ? `<button type="button" class="btn btn-sm sl-open" data-path="${escapeHtml(e.path)}">${en ? 'Open' : 'Aç'}</button>` : ''}
+                  <button type="button" class="btn btn-sm r5-reveal-btn" data-path="${escapeHtml(e.path)}">${en ? 'Finder' : 'Finder’da Göster'}</button>
+                  ${e.cloudOnly
+                    ? `<span class="pill" title="${en ? 'Cloud-only item cannot be deleted locally' : 'Bulutta duran öğe silinemez'}">${en ? 'Cloud' : 'Bulutta'}</span>`
+                    : `<button type="button" class="btn btn-sm sl-collect" data-path="${escapeHtml(e.path)}" data-bytes="${e.bytes}">${state.collector.some((x) => x.path === e.path) ? (en ? '− Remove' : '− Sepetten Çıkar') : (en ? '+ Collector' : '+ Sepet')}</button>`}
+                </div>
+              </div>
+            `).join('')}
+            ${data.otherCount > 0 ? `
+              <div class="item-row" style="opacity:0.85;">
+                <div style="min-width:0;">
+                  <div class="item-name">${en ? `Other ${data.otherCount} small items` : `Diğer ${data.otherCount} küçük öğe`}</div>
+                  <div class="item-path">${en ? 'Included in total disk usage' : 'Toplam disk kullanımına dahildir'}</div>
+                </div>
+                <span class="item-size">${formatBytes(data.otherBytes)}</span>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+
+      bindRevealButtons(bodyEl);
+      bodyEl.querySelectorAll('.sl-open').forEach((b) => b.addEventListener('click', () => loadSpaceLens(b.dataset.path)));
+      bodyEl.querySelectorAll('.sun-slice').forEach((s) => {
+        s.style.cursor = 'pointer';
+        s.addEventListener('click', () => {
+          if (s.dataset.isdir === '1') loadSpaceLens(s.dataset.path);
+        });
+      });
+      bodyEl.querySelectorAll('.sl-collect').forEach((b) => {
+        b.addEventListener('click', () => {
+          const added = toggleCollectorPath(b.dataset.path, b.dataset.bytes);
+          b.textContent = added
+            ? (en ? '− Remove' : '− Sepetten Çıkar')
+            : (en ? '+ Collector' : '+ Sepet');
+          refreshCollectorButton();
+        });
+      });
+    };
 
     root.innerHTML = `
       <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
@@ -1056,9 +1400,13 @@ async function loadSpaceLens(dirPath = null) {
           <h2 style="margin:0 0 4px 0;font-size:18px;">${en ? 'Space Lens' : 'Alan Merceği (Space Lens)'}</h2>
           <div class="item-path" style="max-width:600px;">${escapeHtml(data.path)}</div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${data.parent ? `<button class="btn btn-sm" id="btn-sl-up">↑ ${en ? 'Parent Folder' : 'Üst Klasör'}</button>` : ''}
-          <button class="btn btn-sm btn-primary" id="btn-sl-clean-collector" ${state.collector.length === 0 ? 'disabled' : ''}>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <div class="sl-view-switch" role="group" aria-label="${en ? 'View mode' : 'Görünüm kipi'}">
+            <button type="button" class="sl-mode-btn ${state.spaceLensViewMode === 'bubble' ? 'active' : ''}" data-mode="bubble">${en ? 'Bubble View' : 'Baloncuk Görünümü'}</button>
+            <button type="button" class="sl-mode-btn ${state.spaceLensViewMode === 'list' ? 'active' : ''}" data-mode="list">${en ? 'List View' : 'Liste Görünümü'}</button>
+          </div>
+          ${data.parent ? `<button type="button" class="btn btn-sm" id="btn-sl-up">↑ ${en ? 'Parent Folder' : 'Üst Klasör'}</button>` : ''}
+          <button type="button" class="btn btn-sm btn-primary" id="btn-sl-clean-collector" ${state.collector.length === 0 ? 'disabled' : ''}>
             ${en ? 'Clean Collector' : 'Sepeti Temizle'} (${state.collector.length})
           </button>
         </div>
@@ -1082,93 +1430,31 @@ async function loadSpaceLens(dirPath = null) {
         </div>
       </div>
 
-      <div class="spacelens-layout">
-        <div class="sunburst-box">
-          <svg width="260" height="260" viewBox="0 0 260 260">
-            ${svgPaths}
-            <text x="130" y="126" text-anchor="middle" fill="var(--text)" font-size="18" font-weight="800">${formatBytes(data.totalBytes)}</text>
-            <text x="130" y="146" text-anchor="middle" fill="var(--muted)" font-size="11">Yerel Disk Kullanımı</text>
-          </svg>
-          <div style="font-size:12px;color:var(--muted);margin-top:8px;">Klasörlere tıklayarak derinlemesine inebilir veya Sepete ekleyebilirsiniz.</div>
-        </div>
-
-        <div class="item-list">
-          ${entries.map((e, i) => `
-            <div class="item-row">
-              <div style="min-width:0;flex:1;">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span style="width:10px;height:10px;border-radius:99px;background:${palette[i % palette.length]};flex-shrink:0;"></span>
-                  <span class="item-name">${e.isDir ? '📁' : '📄'} ${escapeHtml(e.name)}</span>
-                  <span class="pill">${e.percent}%</span>
-                  ${e.cloudBytes > 0 ? `<span class="pill">Bulut: ${formatBytes(e.cloudBytes)}</span>` : ''}
-                  ${e.truncated ? '<span class="pill pill-warn" title="Çok büyük klasör tarama sınırına ulaştı">Kısmi</span>' : ''}
-                </div>
-                <div class="progress-track" style="margin-top:6px;"><div class="progress-fill" style="width:${Math.max(2, e.percent)}%"></div></div>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;">
-                <span class="item-size">${formatBytes(e.bytes)}</span>
-                ${e.isDir ? `<button class="btn btn-sm sl-open" data-path="${escapeHtml(e.path)}">Aç</button>` : ''}
-                ${e.cloudOnly
-                  ? '<span class="pill" title="Bulutta duran öğe silinemez">Bulutta</span>'
-                  : `<button class="btn btn-sm sl-collect" data-path="${escapeHtml(e.path)}" data-bytes="${e.bytes}">${state.collector.some((x) => x.path === e.path) ? '− Sepetten Çıkar' : '+ Sepet'}</button>`}
-              </div>
-            </div>
-          `).join('')}
-          ${data.otherCount > 0 ? `
-            <div class="item-row" style="opacity:0.85;">
-              <div style="min-width:0;">
-                <div class="item-name">Diğer ${data.otherCount} küçük öğe</div>
-                <div class="item-path">Toplam disk kullanımına dahildir</div>
-              </div>
-              <span class="item-size">${formatBytes(data.otherBytes)}</span>
-            </div>
-          ` : ''}
-        </div>
-      </div>
+      <div id="sl-view-body"></div>
     `;
 
     root.querySelector('#btn-sl-up')?.addEventListener('click', () => loadSpaceLens(data.parent));
-    root.querySelectorAll('.sl-open').forEach((b) => b.addEventListener('click', () => loadSpaceLens(b.dataset.path)));
-    root.querySelectorAll('.sun-slice').forEach((s) => {
-      s.style.cursor = 'pointer';
-      s.addEventListener('click', () => {
-        if (s.dataset.isdir === '1') loadSpaceLens(s.dataset.path);
-      });
-    });
-    // F-19: Sepete ekleme/çıkarma tüm taramayı yenilemez; yalnızca düğme ve sayaç güncellenir
-    const refreshCollectorButton = () => {
-      const btn = root.querySelector('#btn-sl-clean-collector');
-      if (!btn) return;
-      btn.disabled = state.collector.length === 0;
-      btn.textContent = `Sepeti Temizle (${state.collector.length})`;
-    };
-    root.querySelectorAll('.sl-collect').forEach((b) => {
+    root.querySelectorAll('.sl-mode-btn').forEach((b) => {
       b.addEventListener('click', () => {
-        const p = b.dataset.path;
-        const idx = state.collector.findIndex((x) => x.path === p);
-        if (idx >= 0) {
-          state.collector.splice(idx, 1);
-          b.textContent = '+ Sepet';
-        } else {
-          state.collector.push({ path: p, bytes: Number(b.dataset.bytes || 0) });
-          b.textContent = '− Sepetten Çıkar';
-        }
-        refreshCollectorButton();
+        state.spaceLensViewMode = b.dataset.mode;
+        renderSpaceLensBody();
       });
     });
     root.querySelector('#btn-sl-clean-collector')?.addEventListener('click', () => {
       openConfirmModal({
-        title: 'Alan Merceği Sepet Temizliği',
-        description: `Sepetteki ${state.collector.length} öğe işlenecek.`,
+        title: en ? 'Space Lens Collector Cleanup' : 'Alan Merceği Sepet Temizliği',
+        description: en ? `${state.collector.length} collector item(s) will be processed.` : `Sepetteki ${state.collector.length} öğe işlenecek.`,
         items: state.collector,
         onConfirm: async () => {
           const res = await api('POST /api/clean', { paths: state.collector.map((x) => x.path) });
           state.collector = [];
-          showToast(`${res.cleanedCount} öğe işlendi (${formatBytes(res.freedBytes)}).`);
+          showToast(`${res.cleanedCount} ${en ? 'items processed' : 'öğe işlendi'} (${formatBytes(res.freedBytes)}).`);
           await loadSpaceLens(data.path);
         },
       });
     });
+
+    renderSpaceLensBody();
   } catch (err) {
     renderLoadError(root, err.message, () => loadSpaceLens(dirPath));
   }
@@ -1176,71 +1462,221 @@ async function loadSpaceLens(dirPath = null) {
 
 async function loadLargeAndDuplicates() {
   const root = document.getElementById('view-root');
-  renderLoading(root, 'Büyük dosyalar ve SHA-256 birebir kopyalar taranıyor...');
+  const en = state.settings?.language === 'en';
+  renderLoading(root, en ? 'Scanning large files and SHA-256 exact duplicates...' : 'Büyük dosyalar ve SHA-256 birebir kopyalar taranıyor...');
   const minMb = String(state.largeMinMb || 50);
   try {
     const q = { min_mb: minMb };
     if (state.largeDir) q.path = state.largeDir;
     const data = await api('GET /api/scan/large', {}, q);
+    const largeFiles = data.largeFiles || [];
+    const rawGroups = data.duplicates || [];
+
+    const pathOf = (f) => (typeof f === 'string' ? f : f.path);
+    const nameOf = (f) => {
+      const p = pathOf(f);
+      return (typeof f === 'object' && f.name) ? f.name : p.split(/[\\/]/).pop() || p;
+    };
+    const bytesOf = (f, g) => (typeof f === 'object' && f.bytes != null ? Number(f.bytes) : Number(g.bytes || 0));
+
+    // Her grup için korunan kopya ve seçili silinecek kopyalar durumu (en az bir kopya daima korunur)
+    const groupsState = rawGroups.map((g, idx) => {
+      const files = (g.files || []).map((f) => ({
+        path: pathOf(f),
+        name: nameOf(f),
+        bytes: bytesOf(f, g),
+      }));
+      const initialKeep = g.keepPath && files.some((x) => x.path === g.keepPath)
+        ? g.keepPath
+        : (files[0]?.path || '');
+      const selected = new Set(files.filter((x) => x.path !== initialKeep).map((x) => x.path));
+      return {
+        idx,
+        sha256: g.sha256 || '',
+        bytes: Number(g.bytes || files[0]?.bytes || 0),
+        wastedBytes: Number(g.wastedBytes || 0),
+        files,
+        keepPath: initialKeep,
+        selected,
+      };
+    });
+
     root.innerHTML = `
       <div class="card" style="margin-bottom:16px;">
-        <h2 style="margin:0 0 4px 0;font-size:18px;">Büyük &amp; Kopya (Duplicate) Dosyalar</h2>
-        <div style="color:var(--muted);font-size:13px;">Taranan klasör: ${escapeHtml(data.root)} — SHA-256 ile doğrulanan kopya israfı: <strong style="color:var(--accent);">${formatBytes(data.totalWastedBytes)}</strong></div>
+        <h2 style="margin:0 0 4px 0;font-size:18px;">${en ? 'Large & Duplicate Files' : 'Büyük &amp; Kopya (Duplicate) Dosyalar'}</h2>
+        <div style="color:var(--muted);font-size:13px;">${en ? 'Scanned folder:' : 'Taranan klasör:'} ${escapeHtml(data.root)} — ${en ? 'SHA-256 verified duplicate waste:' : 'SHA-256 ile doğrulanan kopya israfı:'} <strong style="color:var(--accent);">${formatBytes(data.totalWastedBytes)}</strong></div>
         <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center;">
           <input id="large-dir" type="text" value="${escapeHtml(state.largeDir || data.root)}" style="flex:1;min-width:220px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
-          ${nativeBridge() ? '<button class="btn btn-sm" id="large-pick">Klasör Seç</button>' : ''}
+          ${nativeBridge() ? `<button type="button" class="btn btn-sm" id="large-pick">${en ? 'Choose Folder' : 'Klasör Seç'}</button>` : ''}
           <select id="large-min" style="padding:6px 10px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
             ${[10, 50, 100, 500, 1024].map((v) => `<option value="${v}" ${String(v) === minMb ? 'selected' : ''}>${v >= 1024 ? '1 GB' : `${v} MB`}+</option>`).join('')}
           </select>
-          <button class="btn btn-sm btn-primary" id="large-rescan">Tara</button>
+          <button type="button" class="btn btn-sm btn-primary" id="large-rescan">${en ? 'Scan' : 'Tara'}</button>
         </div>
       </div>
 
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-title">${minMb} MB+ Büyük Dosyalar (${data.largeFiles.length})</div>
-          <div class="item-list" style="margin-top:10px;">
-            ${data.largeFiles.length === 0
-              ? `<div style="color:var(--muted);">${minMb} MB üzeri dosya bulunamadı.</div>`
-              : data.largeFiles.slice(0, 20).map((f) => `
-                  <div class="item-row">
-                    <div style="min-width:0;">
-                      <div class="item-name">${escapeHtml(f.name)}</div>
-                      <div class="item-path">${escapeHtml(f.path)}</div>
-                    </div>
-                    <div style="display:flex;align-items:center;gap:8px;">
-                      <span class="item-size">${formatBytes(f.bytes)}</span>
-                      <button class="btn btn-sm reveal-btn" data-path="${escapeHtml(f.path)}">Göster</button>
-                    </div>
-                  </div>
-                `).join('')}
+      <div class="card" style="margin-bottom:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+          <div>
+            <div class="card-title" style="margin:0;">${en ? 'Exact Duplicates (SHA-256)' : 'Birebir Kopyalar (SHA-256)'} (${groupsState.length} ${en ? 'groups' : 'grup'})</div>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px;">${en
+              ? 'At least one copy is always protected. Switch the protected copy with "Keep This" or inspect any file in Finder without changing selection.'
+              : 'Her grupta en az bir kopya mutlaka korunur. "Bunu Koru" ile korunan kopyayı değiştirebilir, Finder’da Göster ile seçimi bozmadan dosyayı açabilirsiniz.'}</div>
           </div>
+          ${groupsState.length > 0 ? `
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn btn-sm" id="btn-dup-select-extra">${en ? 'Select Extra Copies' : 'Fazla Kopyaları Seç'}</button>
+              <button type="button" class="btn btn-sm" id="btn-dup-select-none">${en ? 'Clear Selection' : 'Seçimi Temizle'}</button>
+              <button type="button" class="btn btn-sm btn-danger" id="btn-clean-dups">${en ? 'Clean Selected Copies' : 'Seçili Kopyaları Temizle'}</button>
+            </div>
+          ` : ''}
         </div>
 
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <div class="card-title" style="margin:0;">Birebir Kopyalar (SHA-256) (${data.duplicates.length} grup)</div>
-            ${data.duplicates.length > 0 ? '<button class="btn btn-sm btn-primary" id="btn-clean-dups">Fazla Kopyaları Temizle</button>' : ''}
+        ${groupsState.length > 0 ? `
+          <div class="r5-summary-bar" id="dup-summary-bar">
+            <div class="r5-summary-metrics" id="dup-summary-text"></div>
+            <span class="rev4-badge rev4-badge-ok">${en ? 'Protected copies: ' : 'Korunan kopyalar: '}${groupsState.length}</span>
           </div>
-          <div class="item-list" style="margin-top:10px;">
-            ${data.duplicates.length === 0
-              ? '<div style="color:var(--muted);">Birebir kopya dosya tespit edilmedi.</div>'
-              : data.duplicates.slice(0, 15).map((g) => `
-                  <div class="item-row" style="flex-direction:column;align-items:stretch;">
-                    <div style="display:flex;justify-content:space-between;">
-                      <strong>SHA-256: ${escapeHtml(g.sha256)}... (${g.files.length} kopya)</strong>
-                      <span class="item-size">Tasarruf: ${formatBytes(g.wastedBytes)}</span>
-                    </div>
-                    <div style="margin-top:6px;font-size:11.5px;color:var(--muted);">
-                      ${g.files.map((fp, i) => `<div>${i === 0 ? '✓ Orijinal: ' : '• Kopya: '}${escapeHtml(fp)}</div>`).join('')}
-                    </div>
+        ` : ''}
+
+        <div id="dup-groups-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">${minMb} MB+ ${en ? 'Large Files' : 'Büyük Dosyalar'} (${largeFiles.length})</div>
+        <div class="item-list" style="margin-top:10px;">
+          ${largeFiles.length === 0
+            ? `<div style="color:var(--muted);">${en ? `No files larger than ${minMb} MB found.` : `${minMb} MB üzeri dosya bulunamadı.`}</div>`
+            : largeFiles.slice(0, 25).map((f) => `
+                <div class="item-row">
+                  <div style="min-width:0;flex:1;">
+                    <div class="item-name">${escapeHtml(f.name)}</div>
+                    <div class="item-path">${escapeHtml(f.path)}</div>
                   </div>
-                `).join('')}
-          </div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                    <span class="item-size">${formatBytes(f.bytes)}</span>
+                    <button type="button" class="btn btn-sm r5-reveal-btn" data-path="${escapeHtml(f.path)}">${en ? 'Reveal in Finder' : 'Finder’da Göster'}</button>
+                  </div>
+                </div>
+              `).join('')}
         </div>
       </div>
     `;
+
+    const computeDupSelection = () => {
+      const items = [];
+      let totalBytes = 0;
+      const payloadGroups = [];
+      for (const g of groupsState) {
+        const deletePaths = g.files.filter((f) => f.path !== g.keepPath && g.selected.has(f.path)).map((f) => f.path);
+        if (deletePaths.length > 0) {
+          payloadGroups.push({
+            sha256: g.sha256,
+            keepPath: g.keepPath,
+            deletePaths,
+            files: g.files.map((f) => f.path),
+          });
+          for (const f of g.files) {
+            if (deletePaths.includes(f.path)) {
+              items.push({ path: f.path, bytes: f.bytes });
+              totalBytes += f.bytes;
+            }
+          }
+        }
+      }
+      return { items, totalBytes, payloadGroups };
+    };
+
+    const renderDupGroups = () => {
+      const listEl = root.querySelector('#dup-groups-list');
+      if (!listEl) return;
+
+      if (groupsState.length === 0) {
+        listEl.innerHTML = `<div style="color:var(--muted);">${en ? 'No exact duplicate files detected.' : 'Birebir kopya dosya tespit edilmedi.'}</div>`;
+        return;
+      }
+
+      listEl.innerHTML = groupsState.map((g) => `
+        <div class="r5-dup-group" data-gidx="${g.idx}">
+          <div class="r5-dup-group-head">
+            <div>
+              <strong>SHA-256: ${escapeHtml(g.sha256)}…</strong>
+              <span class="pill" style="margin-left:6px;">${g.files.length} ${en ? 'copies' : 'kopya'}</span>
+            </div>
+            <span class="item-size">${en ? 'Potential savings:' : 'Tasarruf:'} ${formatBytes(g.wastedBytes)}</span>
+          </div>
+          ${g.files.map((f) => {
+            const isKept = f.path === g.keepPath;
+            const isChecked = !isKept && g.selected.has(f.path);
+            return `
+              <div class="r5-dup-row ${isKept ? 'is-kept' : ''}">
+                <label class="r5-dup-row-left" style="cursor:${isKept ? 'default' : 'pointer'};">
+                  <input type="checkbox" class="dup-del-check" data-gidx="${g.idx}" data-path="${escapeHtml(f.path)}" ${isKept ? 'disabled' : ''} ${isChecked ? 'checked' : ''} />
+                  <div style="min-width:0;">
+                    <div class="item-name">${escapeHtml(f.name)} <span style="color:var(--muted);font-weight:500;font-size:12px;">· ${formatBytes(f.bytes)}</span></div>
+                    <div class="item-path">${escapeHtml(f.path)}</div>
+                  </div>
+                </label>
+                <div class="r5-dup-row-actions">
+                  ${isKept
+                    ? `<span class="r5-keep-pill">✓ ${en ? 'Protected / Keep' : 'Korunan / Kalsın'}</span>`
+                    : `<button type="button" class="btn btn-sm r5-keep-btn" data-gidx="${g.idx}" data-path="${escapeHtml(f.path)}">${en ? 'Keep This' : 'Bunu Koru'}</button>`}
+                  <button type="button" class="btn btn-sm r5-reveal-btn" data-path="${escapeHtml(f.path)}">${en ? 'Reveal in Finder' : 'Finder’da Göster'}</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `).join('');
+
+      listEl.querySelectorAll('.dup-del-check').forEach((cb) => {
+        cb.addEventListener('change', () => {
+          const g = groupsState[Number(cb.dataset.gidx)];
+          if (!g || cb.dataset.path === g.keepPath) return;
+          if (cb.checked) g.selected.add(cb.dataset.path);
+          else g.selected.delete(cb.dataset.path);
+          updateDupSummary();
+        });
+      });
+
+      listEl.querySelectorAll('.r5-keep-btn').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const g = groupsState[Number(btn.dataset.gidx)];
+          const nextKeep = btn.dataset.path;
+          if (!g || !nextKeep || nextKeep === g.keepPath) return;
+          // Eski korunan silinebilir adaya dönüşür (güvenlik için varsayılan işaretsiz kalır); yeni korunan silme seçiminden çıkar
+          g.keepPath = nextKeep;
+          g.selected.delete(nextKeep);
+          renderDupGroups();
+        });
+      });
+
+      bindRevealButtons(listEl);
+      updateDupSummary();
+    };
+
+    const updateDupSummary = () => {
+      const { items, totalBytes } = computeDupSelection();
+      const summaryText = root.querySelector('#dup-summary-text');
+      const cleanBtn = root.querySelector('#btn-clean-dups');
+      if (summaryText) {
+        summaryText.innerHTML = en
+          ? `Selected duplicates: <strong>${items.length} copies · ${formatBytes(totalBytes)}</strong>`
+          : `Seçili kopyalar: <strong>${items.length} kopya · ${formatBytes(totalBytes)}</strong>`;
+      }
+      if (cleanBtn) {
+        cleanBtn.disabled = items.length === 0;
+        cleanBtn.textContent = items.length > 0
+          ? (en ? `Clean ${items.length} Selected (${formatBytes(totalBytes)})` : `Seçili ${items.length} Kopyayı Temizle (${formatBytes(totalBytes)})`)
+          : (en ? 'Clean Selected Copies' : 'Seçili Kopyaları Temizle');
+      }
+    };
+
     bindRevealButtons(root);
+    renderDupGroups();
+
     root.querySelector('#large-rescan')?.addEventListener('click', () => {
       state.largeDir = root.querySelector('#large-dir')?.value.trim() || '';
       state.largeMinMb = Number(root.querySelector('#large-min')?.value || 50);
@@ -1250,18 +1686,84 @@ async function loadLargeAndDuplicates() {
       const dir = await nativeBridge()?.pickDirectory();
       if (dir) { state.largeDir = dir; loadLargeAndDuplicates(); }
     });
+    root.querySelector('#btn-dup-select-extra')?.addEventListener('click', () => {
+      for (const g of groupsState) {
+        g.selected = new Set(g.files.filter((f) => f.path !== g.keepPath).map((f) => f.path));
+      }
+      renderDupGroups();
+    });
+    root.querySelector('#btn-dup-select-none')?.addEventListener('click', () => {
+      for (const g of groupsState) g.selected.clear();
+      renderDupGroups();
+    });
     root.querySelector('#btn-clean-dups')?.addEventListener('click', () => {
-      const redundant = [];
-      for (const g of data.duplicates) {
-        for (const fp of g.files.slice(1)) redundant.push({ path: fp, bytes: g.bytes });
+      const { items, totalBytes, payloadGroups } = computeDupSelection();
+      if (!items.length) {
+        return showToast(en ? 'Select at least one non-protected duplicate copy.' : 'Önce korunan dışındaki en az bir kopyayı seçin.', 'warn');
       }
       openConfirmModal({
-        title: 'Fazla Kopyaları Temizle',
-        description: `Orijinal dosyalar korunarak ${redundant.length} adet birebir kopya işlenecek.`,
-        items: redundant,
+        title: en ? 'Move Selected Duplicates to Trash' : 'Seçili Fazla Kopyaları Çöp Kutusuna Taşı',
+        description: en
+          ? `${items.length} duplicate copy/copies will be moved to Trash while ${groupsState.length} protected original(s) remain untouched.`
+          : `Korunan ${groupsState.length} kopyaya dokunulmadan seçili ${items.length} birebir kopya Çöp Kutusuna taşınacak.`,
+        summary: {
+          scope: en ? 'SHA-256 Duplicates' : 'SHA-256 Birebir Kopyalar',
+          count: `${items.length}`,
+          size: formatBytes(totalBytes),
+          protectedCount: `${groupsState.length}`,
+          note: en ? 'At least one copy in every group is guaranteed to stay on disk.' : 'Her grupta en az bir kopyanın diskte kalması garanti edilir.',
+        },
+        items,
+        confirmLabel: en ? 'Move Selected to Trash' : 'Seçili Kopyaları Taşı',
         onConfirm: async () => {
-          const res = await api('POST /api/clean', { paths: redundant.map((x) => x.path) });
-          showToast(`${res.cleanedCount} kopya temizlendi (${formatBytes(res.freedBytes)}).`);
+          try {
+            const res = await api('POST /api/rev5/duplicates/clean', {
+              confirmed: true,
+              groups: payloadGroups,
+            });
+            const trashed = Number(res?.trashedCount ?? res?.cleanedCount ?? 0);
+            const skipped = Number(res?.skippedCount ?? 0);
+            const failed = Number(res?.failedCount ?? 0);
+            const freed = Number(res?.freedBytes ?? 0);
+            const reason = res?.reason ? ` — ${res.reason}` : '';
+
+            if (res?.ok === false) {
+              showToast(
+                en
+                  ? `Duplicate cleanup did not complete: ${res.reason || res.error || 'Unknown error'}`
+                  : `Kopya temizliği tamamlanamadı: ${res.reason || res.error || 'Bilinmeyen hata'}`,
+                'error'
+              );
+            } else if (res?.dryRun) {
+              showToast(
+                en
+                  ? `Dry-run: ${trashed} copies simulated (${formatBytes(freed)}). No files were modified.`
+                  : `Simülasyon: ${trashed} kopya simüle edildi (${formatBytes(freed)}). Hiçbir dosya silinmedi.`
+              );
+            } else if (res?.partial || failed > 0 || skipped > 0) {
+              showToast(
+                en
+                  ? `Partial result: ${trashed} trashed, ${skipped} skipped, ${failed} failed${reason}`
+                  : `Kısmi sonuç: ${trashed} çöp kutusuna taşındı, ${skipped} atlandı, ${failed} başarısız${reason}`,
+                'warn'
+              );
+            } else if (trashed === 0) {
+              showToast(
+                en
+                  ? `No duplicates were moved to Trash${reason || '.'}`
+                  : `Hiçbir kopya Çöp Kutusuna taşınmadı${reason || '.'}`,
+                'warn'
+              );
+            } else {
+              showToast(
+                en
+                  ? `${trashed} duplicate copy/copies moved to Trash (${formatBytes(freed || totalBytes)}).`
+                  : `${trashed} kopya Çöp Kutusuna taşındı (${formatBytes(freed || totalBytes)}).`
+              );
+            }
+          } catch (err) {
+            showToast(err.message || (en ? 'Duplicate cleanup failed.' : 'Kopya temizliği başarısız oldu.'), 'error');
+          }
           await loadLargeAndDuplicates();
         },
       });
@@ -1273,56 +1775,139 @@ async function loadLargeAndDuplicates() {
 
 async function loadDrives() {
   const root = document.getElementById('view-root');
-  renderLoading(root, 'Harici sürücüler ve bulut klasörleri algılanıyor...');
-  try {
-    const data = await api('GET /api/drives');
-    root.innerHTML = `
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-title">Takılı Diskler ve Harici Sürücüler (${data.drives.length})</div>
-          <div class="item-list" style="margin-top:10px;">
-            ${data.drives.length === 0
-              ? '<div style="color:var(--muted);">Harici sürücü algılanmadı.</div>'
-              : data.drives.map((d) => `
-                  <div class="item-row">
-                    <div style="min-width:0;flex:1;">
-                      <div class="item-name">${escapeHtml(d.name)}</div>
-                      <div class="item-path">${escapeHtml(d.path)} — ${formatBytes(d.free)} boş</div>
-                      <div class="progress-track"><div class="progress-fill" style="width:${d.percent}%"></div></div>
-                    </div>
-                    <button class="btn btn-sm sl-jump" data-path="${escapeHtml(d.path)}">Alan Merceği</button>
-                  </div>
-                `).join('')}
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">Bulut Alanları (Çevrimdışı Dosyalar İndirilmez) (${data.clouds.length})</div>
-          <div class="item-list" style="margin-top:10px;">
-            ${data.clouds.length === 0
-              ? '<div style="color:var(--muted);">Yerel bulut klasörü bulunamadı.</div>'
-              : data.clouds.map((c) => `
-                  <div class="item-row">
-                    <div style="min-width:0;">
-                      <div class="item-name">${escapeHtml(c.name)}</div>
-                      <div class="item-path">${escapeHtml(c.path)}</div>
-                    </div>
-                    <button class="btn btn-sm sl-jump" data-path="${escapeHtml(c.path)}">İncele</button>
-                  </div>
-                `).join('')}
-          </div>
-        </div>
+  const en = state.settings?.language === 'en';
+  root.innerHTML = `
+    <div class="card rev4-header-card">
+      <div>
+        <h2>${en ? 'Safe File Move' : 'Güvenli Dosya Taşıma'}</h2>
+        <p class="rev4-sub">${en
+          ? 'Atomic cross-drive file & folder move with SHA-256 verification, conflict protection, and automatic rollback on failure.'
+          : 'Diskler arası SHA-256 doğrulamalı, çakışma korumalı ve hata anında otomatik geri almalı (rollback) güvenli dosya/klasör taşıma.'}</p>
       </div>
-    `;
-    root.querySelectorAll('.sl-jump').forEach((b) => {
-      b.addEventListener('click', () => {
-        setActiveNav('spacelens');
-        loadSpaceLens(b.dataset.path);
-      });
+      <span class="rev4-badge rev4-badge-ok">${en ? 'SHA-256 Verified · EXDEV Safe' : 'SHA-256 Doğrulamalı · EXDEV Güvenli'}</span>
+    </div>
+
+    <div class="r5-move-grid">
+      <div class="card">
+        <div class="card-title">${en ? 'Move File or Folder' : 'Dosya veya Klasör Taşı'}</div>
+        <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px;">
+          <div class="rev4-field">
+            <label for="r5-move-src">${en ? 'Source Path (File or Folder)' : 'Kaynak Yol (Dosya veya Klasör)'}</label>
+            <div class="rev4-field-row">
+              <input id="r5-move-src" type="text" placeholder="${en ? '/Users/.../SourceFolder' : '/Users/.../KaynakKlasor'}" value="${escapeHtml(state.moveSrc || '')}" />
+              ${nativeBridge() ? `<button type="button" class="btn btn-sm" id="btn-move-pick-src">${en ? 'Choose' : 'Seç'}</button>` : ''}
+            </div>
+          </div>
+
+          <div class="rev4-field">
+            <label for="r5-move-dest">${en ? 'Destination Path (Target Folder or Full Path)' : 'Hedef Yol (Hedef Klasör veya Tam Yol)'}</label>
+            <div class="rev4-field-row">
+              <input id="r5-move-dest" type="text" placeholder="${en ? '/Volumes/SSD/TargetFolder' : '/Volumes/SSD/HedefKlasor'}" value="${escapeHtml(state.moveDest || '')}" />
+              ${nativeBridge() ? `<button type="button" class="btn btn-sm" id="btn-move-pick-dest">${en ? 'Choose' : 'Seç'}</button>` : ''}
+            </div>
+          </div>
+
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+            <input type="checkbox" id="r5-move-unique" checked />
+            <span>${en ? 'Auto-rename if a file with the same name already exists at destination (conflict protection)' : 'Hedefte aynı adda dosya varsa üzerine yazma — otomatik benzersiz ad üret (çakışma koruması)'}</span>
+          </label>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:4px;">
+            <button type="button" class="btn btn-primary" id="btn-r5-move-run">${en ? 'Move Safely' : 'Güvenle Taşı'}</button>
+            <span style="font-size:12px;color:var(--muted);">${en ? 'Original is removed only after full destination verification.' : 'Kaynak yalnızca hedef tam doğrulandıktan sonra kaldırılır.'}</span>
+          </div>
+        </div>
+        <div id="r5-move-result" style="margin-top:14px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">${en ? 'Editing Disk Mapping' : 'Kurgu Disk Eşlemesi'}</div>
+        <p style="font-size:13px;color:var(--muted);margin:8px 0 14px;">${en
+          ? 'Manage external editing drives, scratch/cache disk assignments, and render lock checks in the Editing & Performance studio.'
+          : 'Harici kurgu diskleri, önbellek/render disk eşlemesi ve render kilidi denetimleri Kurgu & Performans bölümünde yönetilir.'}</p>
+        <button type="button" class="btn btn-sm btn-primary" data-goto="rev4-disks">${en ? 'Open Disk Map & Render Lock →' : 'Kurgu Disk Eşlemesini Aç →'}</button>
+      </div>
+    </div>
+  `;
+
+  root.querySelector('#btn-move-pick-src')?.addEventListener('click', async () => {
+    const picked = await nativeBridge()?.pickDirectory?.();
+    if (picked) {
+      state.moveSrc = picked;
+      const inp = root.querySelector('#r5-move-src');
+      if (inp) inp.value = picked;
+    }
+  });
+
+  root.querySelector('#btn-move-pick-dest')?.addEventListener('click', async () => {
+    const picked = await nativeBridge()?.pickDirectory?.();
+    if (picked) {
+      state.moveDest = picked;
+      const inp = root.querySelector('#r5-move-dest');
+      if (inp) inp.value = picked;
+    }
+  });
+
+  root.querySelector('#btn-r5-move-run')?.addEventListener('click', () => {
+    const src = (root.querySelector('#r5-move-src')?.value || '').trim();
+    const dest = (root.querySelector('#r5-move-dest')?.value || '').trim();
+    const uniqueOnConflict = Boolean(root.querySelector('#r5-move-unique')?.checked);
+    state.moveSrc = src;
+    state.moveDest = dest;
+
+    if (!src || !dest) {
+      return showToast(en ? 'Please enter both source and destination paths.' : 'Lütfen hem kaynak hem hedef yolunu girin.', 'warn');
+    }
+
+    openConfirmModal({
+      title: en ? 'Confirm Safe File Move' : 'Güvenli Dosya Taşıma Onayı',
+      description: en
+        ? 'The source will be moved atomically with conflict protection and verification.'
+        : 'Kaynak öğe çakışma koruması ve doğrulama ile güvenli biçimde taşınacak.',
+      summary: {
+        scope: en ? 'Atomic Safe Move' : 'Güvenli Atomik Taşıma',
+        count: '1',
+        size: en ? 'Verified on transfer' : 'Aktarımda doğrulanır',
+        protectedCount: uniqueOnConflict ? (en ? 'Conflict-safe' : 'Çakışma korumalı') : '0',
+      },
+      items: [
+        { path: `${en ? 'Source' : 'Kaynak'}: ${src}`, bytes: 0 },
+        { path: `${en ? 'Destination' : 'Hedef'}: ${dest}`, bytes: 0 },
+      ],
+      confirmLabel: en ? 'Move Safely' : 'Güvenle Taşı',
+      onConfirm: async () => {
+        const resBox = root.querySelector('#r5-move-result');
+        try {
+          const res = await api('POST /api/move', {
+            src,
+            dest,
+            overwrite: false,
+            uniqueOnConflict,
+          });
+          if (!res?.ok) {
+            throw new Error(res?.error || res?.reason || (en ? 'Move failed.' : 'Taşıma başarısız oldu.'));
+          }
+          const finalDest = res.dest || dest;
+          showToast(en ? 'Move completed and verified.' : 'Taşıma başarıyla tamamlandı ve doğrulandı.');
+          if (resBox) {
+            resBox.innerHTML = `
+              <div class="rev4-note-box" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:0;">
+                <div style="min-width:0;">
+                  <strong style="color:var(--accent);">${en ? 'Moved successfully' : 'Başarıyla taşındı'}</strong>
+                  ${res.method ? `<span class="pill" style="margin-left:6px;">${escapeHtml(res.method)}</span>` : ''}
+                  <div class="item-path" style="margin-top:4px;">${escapeHtml(finalDest)}</div>
+                </div>
+                <button type="button" class="btn btn-sm r5-reveal-btn" data-path="${escapeHtml(finalDest)}">${en ? 'Reveal in Finder' : 'Finder’da Göster'}</button>
+              </div>
+            `;
+            bindRevealButtons(resBox);
+          }
+        } catch (err) {
+          showToast(err.message || (en ? 'Move failed.' : 'Taşıma başarısız oldu.'), 'error');
+        }
+      },
     });
-  } catch (err) {
-    renderLoadError(root, err.message, loadDrives);
-  }
+  });
 }
 
 
@@ -1582,9 +2167,35 @@ async function loadSettingsView() {
   });
 }
 
+async function revealPathSafely(targetPath) {
+  const en = state.settings?.language === 'en';
+  if (!targetPath) return;
+  try {
+    const res = await api('POST /api/reveal', { path: targetPath });
+    if (res && res.ok === false) {
+      if (res.missing) {
+        showToast(
+          en ? 'Item no longer exists on disk (it may have been moved or deleted).' : 'Dosya veya klasör diskte bulunamadı (taşınmış veya silinmiş olabilir).',
+          'warn'
+        );
+      } else {
+        showToast(res.reason || res.error || (en ? 'Could not reveal item in Finder.' : 'Öğe Finder’da gösterilemedi.'), 'warn');
+      }
+    }
+  } catch (err) {
+    showToast(err.message || (en ? 'Could not reveal item in Finder.' : 'Öğe Finder’da gösterilemedi.'), 'warn');
+  }
+}
+
 function bindRevealButtons(root) {
-  root.querySelectorAll('.reveal-btn').forEach((b) => {
-    b.addEventListener('click', () => api('POST /api/reveal', { path: b.dataset.path }));
+  root.querySelectorAll('.reveal-btn, .r5-reveal-btn').forEach((b) => {
+    if (b.dataset.revealBound === '1') return;
+    b.dataset.revealBound = '1';
+    b.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      revealPathSafely(b.dataset.path);
+    });
   });
 }
 
@@ -1613,7 +2224,7 @@ function setActiveNav(view) {
         spacelens: 'Space Lens',
         large: 'Large & Duplicates',
         photos: 'Similar Photos',
-        drives: 'File Move & Drives',
+        drives: 'File Move',
         clutter: 'Downloads & Archives',
         apps: 'Installed Apps',
         startup: 'Startup Batch & Restore',
@@ -1652,7 +2263,9 @@ function setActiveNav(view) {
         (row === group ? 'active' : '') +
         '" data-view="' +
         row[3][0] +
-        '"><span class="nav-icon">' +
+        '"><span class="nav-icon nav-icon-' +
+        i +
+        '">' +
         icon(i) +
         '</span>' +
         row[en ? 2 : 1] +

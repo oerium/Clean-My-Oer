@@ -12,7 +12,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import https from 'node:https';
 import platform from './platform/index.mjs';
-import { isPathProtectedForDeletion, findProtectedInside, isProtectedExtension } from './security.mjs';
+import { computeFileSha256, isPathProtectedForDeletion, findProtectedInside, isProtectedExtension } from './security.mjs';
 import { loadSettings } from './settings.mjs';
 import { writeLog } from './logger.mjs';
 import { measurePath, isAdobeProtectedEntry } from './scanners.mjs';
@@ -370,6 +370,266 @@ export async function cleanAdobeCaches(paths = [], options = {}) {
   res.skipped.push(...skipped);
   res.skippedCount = res.skipped.length;
   return res;
+}
+
+/**
+ * Rev5: Büyük & Kopya Dosyalar için güvenli temizleme.
+ * - Açık onay (confirmed: true) zorunlu.
+ * - Her kopya grubunda en az bir kopya mutlaka diskte korunur.
+ * - İşlem öncesi boyut, mtimeMs veya SHA-256 değişen dosyalar atlanır.
+ * - Yalnızca Çöp Kutusu'na taşınır (kalıcı silme yok); izole Mac25 ve dryRun korumalı.
+ */
+export async function cleanDuplicateSelection(payload = {}, adapter = null) {
+  const settings = loadSettings();
+  const dryRun = Boolean(payload?.dryRun) || Boolean(settings.dryRunMode);
+
+  if (payload?.confirmed !== true) {
+    const msg = 'Kopya dosya temizleme için açık kullanıcı onayı (confirmed: true) gerekli.';
+    return {
+      ok: false,
+      partial: false,
+      requiresConfirmation: true,
+      dryRun,
+      mode: 'trash',
+      trashedCount: 0,
+      trashedBytes: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      trashed: [],
+      skipped: [],
+      failed: [],
+      reason: msg,
+      error: msg,
+    };
+  }
+
+  const groups = Array.isArray(payload?.groups) ? payload.groups : [];
+  if (groups.length === 0) {
+    const msg = 'Temizlenecek kopya grubu seçilmedi.';
+    return {
+      ok: false,
+      partial: false,
+      dryRun,
+      mode: 'trash',
+      trashedCount: 0,
+      trashedBytes: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      trashed: [],
+      skipped: [],
+      failed: [],
+      reason: msg,
+      error: msg,
+    };
+  }
+
+  const moveToTrashFn = adapter && typeof adapter.moveToTrash === 'function'
+    ? adapter.moveToTrash
+    : (process.env.OER_MAC25_ISOLATED === '1'
+        ? async () => ({ ok: false, error: 'İzole Mac25 kipinde gerçek Çöp Kutusu taşıması çalıştırılmaz.' })
+        : (p) => platform.moveToTrash(p, { allowAdminPrompt: false }));
+
+  const trashed = [];
+  const skipped = [];
+  const failed = [];
+  let trashedBytes = 0;
+  const processedRemovePaths = new Set();
+
+  for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+    const group = groups[gIdx] || {};
+    const groupId = group.groupId || `group_${gIdx + 1}`;
+    const rawKeep = typeof group.keepPath === 'string' ? group.keepPath.trim() : '';
+    const rawRemovePaths = Array.isArray(group.removePaths)
+      ? group.removePaths.filter((p) => typeof p === 'string' && p.trim())
+      : [];
+    const snapshots = group.snapshots && typeof group.snapshots === 'object' ? group.snapshots : {};
+
+    if (rawRemovePaths.length === 0) continue;
+
+    // Kural: Her grupta en az bir kopya mutlaka kalmalı
+    if (!rawKeep) {
+      for (const rp of rawRemovePaths) {
+        skipped.push({ path: path.resolve(rp), groupId, reason: 'En az bir kopya korunmalıdır' });
+      }
+      continue;
+    }
+
+    const keepAbs = path.resolve(rawKeep);
+    const removeAbsList = rawRemovePaths.map((rp) => ({ raw: rp, abs: path.resolve(rp) }));
+
+    if (removeAbsList.some((r) => r.abs === keepAbs)) {
+      for (const r of removeAbsList) {
+        skipped.push({ path: r.abs, groupId, reason: 'En az bir kopya korunmalıdır' });
+      }
+      continue;
+    }
+
+    let keepStat = null;
+    try {
+      keepStat = await fsp.lstat(keepAbs);
+    } catch {
+      keepStat = null;
+    }
+    if (!keepStat || !keepStat.isFile() || keepStat.isSymbolicLink()) {
+      for (const r of removeAbsList) {
+        skipped.push({ path: r.abs, groupId, reason: 'En az bir kopya korunmalıdır (korunan dosya diskte bulunamadı)' });
+      }
+      continue;
+    }
+
+    for (const { raw, abs } of removeAbsList) {
+      if (processedRemovePaths.has(abs)) continue;
+      processedRemovePaths.add(abs);
+
+      const guard = isPathProtectedForDeletion(abs, settings.whitelist);
+      if (guard.protected) {
+        skipped.push({ path: abs, groupId, reason: guard.reason });
+        continue;
+      }
+
+      let st = null;
+      try {
+        st = await fsp.lstat(abs);
+      } catch {
+        skipped.push({ path: abs, groupId, reason: 'Dosya bulunamadı' });
+        continue;
+      }
+
+      if (st.isSymbolicLink() || !st.isFile()) {
+        skipped.push({ path: abs, groupId, reason: 'Yalnızca düzenli kopya dosyaları temizlenebilir' });
+        continue;
+      }
+
+      if (await safeIsCloudPlaceholder(abs, st)) {
+        skipped.push({ path: abs, groupId, reason: 'Bulutta duran (indirilmemiş) dosya korunuyor' });
+        continue;
+      }
+
+      // Kural: İşlem öncesi değişen dosyayı atla (size / mtimeMs / sha256)
+      const snap = snapshots[raw] || snapshots[abs] || null;
+      const actualBytes = platform.getActualDiskBytes(st) || st.size || 0;
+      let changed = false;
+
+      if (snap) {
+        if (typeof snap.bytes === 'number' && st.size !== snap.bytes && actualBytes !== snap.bytes) {
+          changed = true;
+        }
+        if (!changed && typeof snap.mtimeMs === 'number' && Math.abs(st.mtimeMs - snap.mtimeMs) > 1) {
+          changed = true;
+        }
+      }
+
+      const expectedSha = (snap && typeof snap.sha256 === 'string' && snap.sha256.trim())
+        ? snap.sha256.trim().toLowerCase()
+        : (typeof group.sha256 === 'string' && group.sha256.trim() ? group.sha256.trim().toLowerCase() : null);
+
+      if (!changed && expectedSha) {
+        try {
+          const actualSha = (await computeFileSha256(abs)).toLowerCase();
+          if (expectedSha.length === 64 ? actualSha !== expectedSha : !actualSha.startsWith(expectedSha)) {
+            changed = true;
+          }
+        } catch {
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        skipped.push({ path: abs, groupId, reason: 'İşlem öncesi dosya değişti' });
+        continue;
+      }
+
+      if (dryRun) {
+        trashedBytes += actualBytes;
+        trashed.push({
+          path: abs,
+          originalPath: abs,
+          groupId,
+          bytes: actualBytes,
+          mode: 'trash',
+          status: 'simulated',
+          simulated: true,
+        });
+        continue;
+      }
+
+      let tr;
+      try {
+        tr = await moveToTrashFn(abs);
+      } catch (err) {
+        tr = { ok: false, error: err.message };
+      }
+
+      if (!tr?.ok) {
+        failed.push({
+          path: abs,
+          groupId,
+          reason: tr?.error || 'Çöp kutusuna taşınamadı (kalıcı silme yapılmadı)',
+        });
+        continue;
+      }
+
+      trashedBytes += actualBytes;
+      trashed.push({
+        path: abs,
+        originalPath: abs,
+        trashPath: tr.trashPath || null,
+        groupId,
+        bytes: actualBytes,
+        mode: 'trash',
+        status: 'trashed',
+        simulated: false,
+      });
+    }
+  }
+
+  const allFailed = trashed.length === 0 && failed.length > 0;
+  const allSkipped = trashed.length === 0 && failed.length === 0 && skipped.length > 0;
+  const partial = trashed.length > 0 && failed.length > 0;
+  const ok = !allFailed && !allSkipped && (trashed.length > 0 || (failed.length === 0 && skipped.length === 0));
+
+  const reason = allFailed
+    ? failed[0].reason
+    : allSkipped
+      ? skipped[0].reason
+      : partial
+        ? `${trashed.length} kopya Çöp Kutusuna taşındı, ${failed.length} öğe taşınamadı (kalıcı silme yapılmadı).`
+        : (dryRun ? 'Simülasyon (dryRun) kipinde dosya taşınmadı.' : null);
+
+  const result = {
+    ok,
+    partial,
+    dryRun,
+    mode: 'trash',
+    trashedCount: trashed.length,
+    trashedBytes,
+    skippedCount: skipped.length,
+    failedCount: failed.length,
+    trashed,
+    skipped,
+    failed,
+    reason,
+    error: ok ? null : reason,
+  };
+
+  if (!dryRun && trashed.length > 0) {
+    try {
+      recordCleanup({
+        dryRun: false,
+        mode: 'trash',
+        trashedBytes,
+        freedBytes: 0,
+        cleanedCount: trashed.length,
+        skippedCount: skipped.length,
+        cleaned: trashed,
+        skipped,
+      });
+    } catch (e) {
+      writeLog('WARN', 'Kopya temizleme geçmişi yazılamadı', { error: e.message });
+    }
+  }
+
+  return result;
 }
 
 /** GitHub Releases API (/releases/latest) üzerinden sürüm ve platform paketini kontrol eder. */
