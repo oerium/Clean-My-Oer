@@ -101,6 +101,8 @@ export async function getRamStatus(adapter = null) {
       totalBytes,
       purgeSupported: Boolean(snap?.purgeSupported),
       requiresPrivilege: Boolean(snap?.requiresPrivilege),
+      isolated: process.env.OER_MAC25_ISOLATED === '1',
+      dryRun: Boolean(loadSettings().dryRunMode),
       measuredAt: Date.now(),
     };
   }
@@ -164,6 +166,8 @@ export async function getRamStatus(adapter = null) {
     totalBytes,
     purgeSupported: purgeBinExists,
     requiresPrivilege: purgeBinExists, // macOS /usr/sbin/purge root yetkisi gerektirir; sudo/prompt yasak
+    isolated: process.env.OER_MAC25_ISOLATED === '1',
+    dryRun: Boolean(loadSettings().dryRunMode),
     measuredAt: Date.now(),
   };
 }
@@ -354,11 +358,16 @@ export async function listRev4StartupItems(adapter = null) {
     ? await adapter.listStartupItems()
     : await platform.listStartupItems();
   const items = (Array.isArray(raw) ? raw : []).map(classifyStartupItem);
+  const store = readJsonSafe(startupSnapshotsPath(), { snapshots: [] });
+  const snapshots = Array.isArray(store.snapshots) ? store.snapshots : [];
   return {
     items,
+    snapshots,
     totalCount: items.length,
     protectedCount: items.filter((i) => i.protected).length,
     actionableCount: items.filter((i) => !i.protected && i.enabled).length,
+    isolated: process.env.OER_MAC25_ISOLATED === '1',
+    dryRun: Boolean(loadSettings().dryRunMode),
   };
 }
 
@@ -367,9 +376,14 @@ export async function batchDisableStartup(options = {}, adapter = null) {
     return {
       ok: false,
       requiresConfirmation: true,
+      reason: 'Toplu devre dışı bırakma için açık kullanıcı onayı (confirmed: true) gerekli.',
       error: 'Toplu devre dışı bırakma için açık kullanıcı onayı (confirmed: true) gerekli.',
       disabled: [],
       skipped: [],
+      failed: [],
+      disabledCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
     };
   }
 
@@ -383,6 +397,7 @@ export async function batchDisableStartup(options = {}, adapter = null) {
 
   const disabled = [];
   const skipped = [];
+  const failed = [];
   const snapshotItems = [];
 
   for (const reqId of ids) {
@@ -414,7 +429,7 @@ export async function batchDisableStartup(options = {}, adapter = null) {
 
     const res = await toggleFn(found.path, false, found.id);
     if (!res?.ok) {
-      skipped.push({
+      failed.push({
         id: found.id,
         name: found.name,
         path: found.path,
@@ -435,30 +450,47 @@ export async function batchDisableStartup(options = {}, adapter = null) {
     snapshotItems.push(entry);
   }
 
-  const snapshotId = `snap_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-  const store = readJsonSafe(startupSnapshotsPath(), { snapshots: [] });
-  const snapshotRecord = {
-    snapshotId,
-    createdAt: Date.now(),
-    restoredAt: null,
-    items: snapshotItems,
-  };
-  store.snapshots = [snapshotRecord, ...(Array.isArray(store.snapshots) ? store.snapshots : [])].slice(0, 50);
-  writeJsonAtomic(startupSnapshotsPath(), store);
+  let snapshotId = null;
+  if (snapshotItems.length > 0) {
+    snapshotId = `snap_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const store = readJsonSafe(startupSnapshotsPath(), { snapshots: [] });
+    const snapshotRecord = {
+      snapshotId,
+      createdAt: Date.now(),
+      restoredAt: null,
+      items: snapshotItems,
+    };
+    store.snapshots = [snapshotRecord, ...(Array.isArray(store.snapshots) ? store.snapshots : [])].slice(0, 50);
+    writeJsonAtomic(startupSnapshotsPath(), store);
+  }
 
-  writeLog('INFO', 'Rev4 başlangıç öğeleri toplu devre dışı bırakıldı', {
+  const allFailed = disabled.length === 0 && failed.length > 0;
+  const partial = disabled.length > 0 && failed.length > 0;
+  const reason = allFailed
+    ? failed[0].reason
+    : partial
+      ? `${disabled.length} öğe devre dışı bırakıldı, ${failed.length} öğe başarısız oldu.`
+      : (disabled.length === 0 && skipped.length > 0 ? skipped[0].reason : null);
+
+  writeLog(allFailed ? 'WARN' : 'INFO', 'Rev4 başlangıç öğeleri toplu devre dışı bırakma sonucu', {
     snapshotId,
     disabledCount: disabled.length,
     skippedCount: skipped.length,
+    failedCount: failed.length,
   });
 
   return {
-    ok: true,
+    ok: !allFailed,
+    partial,
+    reason,
+    error: allFailed ? reason : null,
     snapshotId,
     disabled,
     skipped,
+    failed,
     disabledCount: disabled.length,
     skippedCount: skipped.length,
+    failedCount: failed.length,
   };
 }
 
@@ -506,11 +538,23 @@ export async function restoreStartupSnapshot(options = {}, adapter = null) {
     }
   }
 
-  snap.restoredAt = Date.now();
-  writeJsonAtomic(startupSnapshotsPath(), store);
+  if (failed.length === 0) {
+    snap.restoredAt = Date.now();
+    writeJsonAtomic(startupSnapshotsPath(), store);
+  }
+
+  const partial = restored.length > 0 && failed.length > 0;
+  const reason = failed.length > 0
+    ? (partial
+        ? `${restored.length} öğe geri yüklendi, ${failed.length} öğe başarısız oldu.`
+        : failed[0].reason)
+    : null;
 
   return {
     ok: failed.length === 0,
+    partial,
+    reason,
+    error: failed.length > 0 ? reason : null,
     snapshotId: snap.snapshotId,
     restored,
     failed,
@@ -761,6 +805,8 @@ export async function scanAllCaches(options = {}, adapter = null) {
       skippedCount: skipped.length,
       reasons,
     },
+    isolated: process.env.OER_MAC25_ISOLATED === '1',
+    dryRun: Boolean(loadSettings().dryRunMode),
   };
 }
 
@@ -793,12 +839,15 @@ export async function resetAllCaches(options = {}, adapter = null) {
     return {
       ok: false,
       requiresConfirmation: true,
+      reason: 'Tüm önbellekleri sıfırlama için açık kullanıcı onayı (confirmed: true) gerekli.',
       error: 'Tüm önbellekleri sıfırlama için açık kullanıcı onayı (confirmed: true) gerekli.',
       trashed: [],
       skipped: [],
+      failed: [],
       trashedBytes: 0,
       trashedCount: 0,
       skippedCount: 0,
+      failedCount: 0,
     };
   }
 
@@ -813,12 +862,15 @@ export async function resetAllCaches(options = {}, adapter = null) {
         ok: false,
         blockedByRenderLock: true,
         activeEditors: lock.activeEditors,
+        reason: 'Kurgu veya render uygulaması açık. Önbellek sıfırlama güvenlik nedeniyle reddedildi.',
         error: 'Kurgu veya render uygulaması açık. Önbellek sıfırlama güvenlik nedeniyle reddedildi.',
         trashed: [],
         skipped: [],
+        failed: [],
         trashedBytes: 0,
         trashedCount: 0,
         skippedCount: 0,
+        failedCount: 0,
       };
     }
   }
@@ -841,6 +893,7 @@ export async function resetAllCaches(options = {}, adapter = null) {
 
   const trashed = [];
   const skipped = [...preSkipped];
+  const failed = [];
   let trashedBytes = 0;
 
   for (const rawPath of targetPaths) {
@@ -906,7 +959,7 @@ export async function resetAllCaches(options = {}, adapter = null) {
     }
 
     if (!tr?.ok) {
-      skipped.push({
+      failed.push({
         path: abs,
         reason: tr?.error || 'Çöp kutusuna taşınamadı (kalıcı silme yapılmadı)',
       });
@@ -927,16 +980,29 @@ export async function resetAllCaches(options = {}, adapter = null) {
     trashed.push(itemRecord);
   }
 
+  const allFailed = trashed.length === 0 && failed.length > 0;
+  const partial = trashed.length > 0 && failed.length > 0;
+  const reason = allFailed
+    ? failed[0].reason
+    : partial
+      ? `${trashed.length} önbellek Çöp Kutusuna taşındı, ${failed.length} öğe taşınamadı (kalıcı silme yapılmadı).`
+      : (dryRun ? 'Simülasyon (dryRun) kipinde dosya taşınmadı.' : null);
+
   const result = {
-    ok: true,
+    ok: !allFailed,
+    partial,
+    reason,
+    error: allFailed ? reason : null,
     dryRun,
     mode: 'trash',
     trashedBytes,
     freedBytes: 0, // Çöp Kutusu'na taşıma kalıcı boşaltma değildir
     trashedCount: trashed.length,
     skippedCount: skipped.length,
+    failedCount: failed.length,
     trashed,
     skipped,
+    failed,
   };
 
   if (!dryRun && (trashed.length > 0 || skipped.length > 0)) {
@@ -1610,17 +1676,27 @@ export function comparePluginSnapshots(options = {}) {
   const store = readJsonSafe(pluginSnapshotsPath(), { snapshots: [] });
   const snapshots = Array.isArray(store.snapshots) ? store.snapshots : [];
 
+  const hasExplicit = Boolean(
+    Array.isArray(options?.basePlugins) || Array.isArray(options?.targetPlugins) ||
+    options?.baseSnapshotId || options?.targetSnapshotId
+  );
+
   const basePlugins = Array.isArray(options?.basePlugins)
     ? options.basePlugins
-    : snapshots.find((s) => s.snapshotId === options?.baseSnapshotId)?.plugins;
+    : (options?.baseSnapshotId
+        ? snapshots.find((s) => s.snapshotId === options.baseSnapshotId)?.plugins
+        : (!hasExplicit && snapshots.length >= 2 ? snapshots[1].plugins : undefined));
   const targetPlugins = Array.isArray(options?.targetPlugins)
     ? options.targetPlugins
-    : snapshots.find((s) => s.snapshotId === options?.targetSnapshotId)?.plugins;
+    : (options?.targetSnapshotId
+        ? snapshots.find((s) => s.snapshotId === options.targetSnapshotId)?.plugins
+        : (!hasExplicit && snapshots.length >= 2 ? snapshots[0].plugins : undefined));
 
   if (!Array.isArray(basePlugins) || !Array.isArray(targetPlugins)) {
     return {
       ok: false,
-      error: 'Karşılaştırma için iki geçerli eklenti snapshot kaydı gerekli.',
+      reason: 'Karşılaştırma için en az iki geçerli eklenti snapshot kaydı gerekli.',
+      error: 'Karşılaştırma için en az iki geçerli eklenti snapshot kaydı gerekli.',
       added: [],
       removed: [],
       changed: [],

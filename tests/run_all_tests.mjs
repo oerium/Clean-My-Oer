@@ -136,16 +136,36 @@ await runTest('assets/AppIcon.ico geçerli çoklu çözünürlüklü (en az 4 ka
   assert.equal(frameCount >= 4, true, `ICO içinde en az 4 çözünürlük olmalı, bulunan: ${frameCount}`);
 });
 
-await runTest('ui/index.html içindeki TÜM yan menü butonlarının ui/app.js ve i18n.js (TR+EN) karşılığı mevcut', async () => {
+await runTest('ui/app.js 5 dinamik bölüm, 18 görünüm, TR/EN başlıkları ve yönlendirmeleri eksiksiz', async () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'ui/index.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT_DIR, 'ui/app.js'), 'utf8');
   const { I18N } = await import('../ui/i18n.js');
-  const views = [...html.matchAll(/data-view="([a-z0-9_-]+)"/g)].map((m) => m[1]);
-  assert.equal(views.length >= 16, true, 'En az 16 menü görünümü olmalı');
-  for (const v of views) {
-    assert.equal(appJs.includes(`case '${v}':`), true, `ui/app.js içinde eksik görünüm: ${v}`);
-    assert.equal(Boolean(I18N.tr.nav[v]), true, `I18N.tr.nav eksik: ${v}`);
-    assert.equal(Boolean(I18N.en.nav[v]), true, `I18N.en.nav eksik: ${v}`);
+
+  assert.equal(html.includes('id="sections"'), true, 'ui/index.html içinde #sections dinamik menü kabı olmalı');
+  assert.equal(html.includes('id="subnav"'), true, 'ui/index.html içinde #subnav alt menü kabı olmalı');
+  assert.equal(html.includes('data-view="settings"'), true, 'ui/index.html içinde settings butonu olmalı');
+
+  const sectionBlock = appJs.match(/const sections\s*=\s*\[([\s\S]*?)\];/)?.[1] || '';
+  const sectionRows = [...sectionBlock.matchAll(/\[\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*\[([^\]]+)\]\s*\]/g)];
+  assert.equal(sectionRows.length, 5, `Tam 5 dinamik bölüm olmalı, bulunan: ${sectionRows.length}`);
+
+  const views = [];
+  for (const row of sectionRows) {
+    assert.ok(row[2].trim().length > 0, `TR bölüm başlığı boş: ${row[1]}`);
+    assert.ok(row[3].trim().length > 0, `EN bölüm başlığı boş: ${row[1]}`);
+    const ids = [...row[4].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    assert.ok(ids.length >= 1, `Bölümde en az 1 görünüm olmalı: ${row[1]}`);
+    views.push(...ids);
+  }
+  assert.equal(views.length, 18, `5 bölüm altında tam 18 görünüm olmalı, bulunan: ${views.length}`);
+
+  for (const v of [...views, 'settings']) {
+    assert.equal(appJs.includes(`case '${v}':`), true, `ui/app.js yönlendirme eksik: case '${v}':`);
+  }
+  assert.equal(Boolean(I18N.tr.nav.settings) && Boolean(I18N.en.nav.settings), true, 'settings TR/EN çevirisi olmalı');
+  // Elenen görünümlerin geri gelmediğini doğrula
+  for (const removed of ['shredder', 'mail', 'antivirus']) {
+    assert.equal(views.includes(removed), false, `Elenen görünüm geri gelmiş: ${removed}`);
   }
 });
 

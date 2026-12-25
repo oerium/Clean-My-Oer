@@ -298,9 +298,9 @@ test('3. Tüm önbellekleri sıfırlama: koruma kuralları, aktif uygulama, rend
       },
     }
   );
-  assert.equal(trashFailRes.ok, true);
+  assert.equal(trashFailRes.ok, false);
   assert.equal(trashFailRes.trashedCount, 0);
-  assert.equal(trashFailRes.skippedCount, 1);
+  assert.equal(trashFailRes.failedCount, 1);
   assert.equal(fs.existsSync(safeFile), true); // Dosya silinmeden korundu!
 
   // Başarılı Çöp Kutusu taşıması + korunanların yerli yerinde kalması
@@ -622,4 +622,153 @@ test('10. Elenen araçlar kapalı kalır ve Rev4 API rotaları çalışır', asy
   await assert.rejects(dispatchApi('POST /api/rev4/startup/batch-disable', { ids: [], confirmed: true }));
   await assert.rejects(dispatchApi('POST /api/rev4/trash/restore', { id: 'x' }));
   saveSettings({ dryRunMode: false });
+});
+
+
+// 11. 19 Rev4 Rotası UI ↔ Çekirdek Sözleşme Doğrulaması
+test('11. 19 Rev4 rotasının tamamı server.mjs ve ui/rev4.js içinde birebir eşleşir', async () => {
+  const serverSrc = fs.readFileSync(path.resolve('core/server.mjs'), 'utf8');
+  const uiSrc = fs.readFileSync(path.resolve('ui/rev4.js'), 'utf8');
+  const expectedRoutes = [
+    'GET /api/rev4/ram/status',
+    'POST /api/rev4/ram/free',
+    'GET /api/rev4/startup/list',
+    'POST /api/rev4/startup/batch-disable',
+    'POST /api/rev4/startup/restore',
+    'GET /api/rev4/caches/scan',
+    'POST /api/rev4/caches/reset',
+    'POST /api/rev4/perf/record',
+    'GET /api/rev4/perf/latest',
+    'POST /api/rev4/kurgu/disk-map',
+    'GET /api/rev4/kurgu/adobe-age',
+    'GET /api/rev4/kurgu/render-lock',
+    'POST /api/rev4/kurgu/project-map',
+    'GET /api/rev4/kurgu/ai-caches',
+    'GET /api/rev4/kurgu/plugins',
+    'POST /api/rev4/kurgu/plugins/snapshot',
+    'POST /api/rev4/kurgu/plugins/compare',
+    'GET /api/rev4/trash/history',
+    'POST /api/rev4/trash/restore',
+  ];
+  assert.equal(expectedRoutes.length, 19);
+  for (const route of expectedRoutes) {
+    assert.equal(serverSrc.includes(`case '${route}':`), true, `server.mjs eksik rota: ${route}`);
+    assert.equal(uiSrc.includes(`'${route}'`), true, `ui/rev4.js eksik rota çağrısı: ${route}`);
+  }
+  // Kritik alan eşleşmeleri: eski hatalı alan adları geri gelmemeli
+  assert.equal(uiSrc.includes('res.roles.map'), false, 'roles objesi üzerinde .map çağrısı olmamalı');
+  assert.equal(uiSrc.includes('currentRam?.requiresAdmin'), false, 'requiresPrivilege yerine requiresAdmin kullanılmamalı');
+  assert.equal(uiSrc.includes('lastRamResult.before?.pressure'), false, 'before.memoryPressure kullanılmalı');
+  assert.equal(uiSrc.includes('res.movedBytes ?? res.freedBytes ?? selBytes'), false, 'sahte selBytes fallback olmamalı');
+  assert.equal(uiSrc.includes('data-rev4-limits="true"'), true, 'tıklama öncesi yerel sınır bannerı olmalı');
+});
+
+// 12. Sahte Başarı Engelleme, Simülasyon, Yetki ve Kısmi Başarısızlık Mesajları
+test('12. Sahte başarı engelleme: RAM yetki/izole, başlangıç kısmi hata, önbellek simülasyon/hata, çöp geri alma ve eklenti karşılaştırma', async () => {
+  const {
+    evaluateRamOutcome,
+    evaluateStartupBatchOutcome,
+    evaluateStartupRestoreOutcome,
+    evaluateCacheResetOutcome,
+    evaluateTrashRestoreOutcome,
+    buildLocalLimitBanner,
+  } = await import('../ui/rev4.js');
+
+  // 12a. İzole veya yetki gerektiren RAM boşaltma asla ok:true / başarı tonu dönmez
+  const prevIso = process.env.OER_MAC25_ISOLATED;
+  process.env.OER_MAC25_ISOLATED = '1';
+  const isoRamRes = await freeRam({ confirmed: true }, {
+    getMemorySnapshot: async () => ({
+      memoryPressure: 'normal', swapUsedBytes: 0, swapTotalBytes: 1024,
+      usedBytes: 4096, freeBytes: 2048, totalBytes: 6144,
+      purgeSupported: true, requiresPrivilege: true,
+    }),
+  });
+  process.env.OER_MAC25_ISOLATED = prevIso || '';
+  assert.equal(isoRamRes.ok, false);
+  assert.equal(isoRamRes.supported, false);
+  const ramOut = evaluateRamOutcome(isoRamRes, false, String);
+  assert.equal(ramOut.ok, false);
+  assert.notEqual(ramOut.tone, 'ok');
+  assert.match(ramOut.message, /İzole|yetki|desteklenmiyor/i);
+
+  // 12b. Yetki gerektiren RAM (izole değilken) -> ok:false ve warn tonu
+  process.env.OER_MAC25_ISOLATED = '0';
+  const privRamRes = await freeRam({ confirmed: true }, {
+    getMemorySnapshot: async () => ({
+      memoryPressure: 'warn', swapUsedBytes: 512, swapTotalBytes: 1024,
+      usedBytes: 4096, freeBytes: 1024, totalBytes: 5120,
+      purgeSupported: true, requiresPrivilege: true,
+    }),
+  });
+  process.env.OER_MAC25_ISOLATED = prevIso || '1';
+  assert.equal(privRamRes.ok, false);
+  const privOut = evaluateRamOutcome(privRamRes, false, String);
+  assert.equal(privOut.ok, false);
+  assert.equal(privOut.tone, 'warn');
+  assert.match(privOut.message, /yetki/i);
+
+  // 12c. Başlangıç öğeleri: tümü başarısız -> ok:false; kısmi başarısızlık -> partial:true & warn
+  const partialStartup = await batchDisableStartup(
+    { ids: ['user.ok', 'user.fail', 'com.apple.sys'], confirmed: true },
+    {
+      listStartupItems: async () => [
+        { id: 'user.ok', name: 'HelperOK', path: '/tmp/ok.plist', enabled: true },
+        { id: 'user.fail', name: 'HelperFail', path: '/tmp/fail.plist', enabled: true },
+        { id: 'com.apple.sys', name: 'AppleSys', path: '/System/Library/x.plist', enabled: true },
+      ],
+      toggleStartupItem: async (p) => (p.includes('ok.plist') ? { ok: true, path: `${p}.disabled` } : { ok: false, error: 'İzin reddedildi' }),
+    }
+  );
+  assert.equal(partialStartup.ok, true);
+  assert.equal(partialStartup.partial, true);
+  assert.equal(partialStartup.disabledCount, 1);
+  assert.equal(partialStartup.failedCount, 1);
+  assert.equal(partialStartup.skippedCount, 1);
+  const stOut = evaluateStartupBatchOutcome(partialStartup, false);
+  assert.equal(stOut.tone, 'warn');
+  assert.match(stOut.message, /başarısız/i);
+
+  const allFailStartup = await batchDisableStartup(
+    { ids: ['user.fail'], confirmed: true },
+    {
+      listStartupItems: async () => [{ id: 'user.fail', name: 'HelperFail', path: '/tmp/fail.plist', enabled: true }],
+      toggleStartupItem: async () => ({ ok: false, error: 'İzole kip' }),
+    }
+  );
+  assert.equal(allFailStartup.ok, false);
+  assert.equal(allFailStartup.snapshotId, null);
+  assert.equal(evaluateStartupBatchOutcome(allFailStartup, false).tone, 'error');
+
+  // 12d. Başlangıç geri yükleme kısmi başarısızlık -> ok:false & warn
+  const partialRestore = evaluateStartupRestoreOutcome({ ok: false, restoredCount: 1, failedCount: 1, reason: '1 başarısız' }, false);
+  assert.equal(partialRestore.ok, false);
+  assert.equal(partialRestore.tone, 'warn');
+
+  // 12e. Önbellek sıfırlama: simülasyon -> warn; tümü başarısız -> ok:false & error; kısmi -> warn
+  const simCache = evaluateCacheResetOutcome({ ok: true, dryRun: true, trashedCount: 2, trashedBytes: 500, skippedCount: 1, failedCount: 0 }, false, String);
+  assert.equal(simCache.tone, 'warn');
+  assert.match(simCache.message, /Simülasyon/i);
+
+  const failCache = evaluateCacheResetOutcome({ ok: false, trashedCount: 0, trashedBytes: 0, failedCount: 2, reason: 'İzole Mac25 kipinde kapalı' }, false, String);
+  assert.equal(failCache.ok, false);
+  assert.equal(failCache.tone, 'error');
+
+  const partialCache = evaluateCacheResetOutcome({ ok: true, partial: true, trashedCount: 1, trashedBytes: 120, failedCount: 1, skippedCount: 1 }, false, String);
+  assert.equal(partialCache.tone, 'warn');
+
+  // 12f. Çöp Kutusu geri alma: çakışma -> warn, bulunamadı/kalıcı -> error (asla ok değil!)
+  assert.equal(evaluateTrashRestoreOutcome({ ok: false, conflict: true, error: 'Çakışma' }, false).tone, 'warn');
+  assert.equal(evaluateTrashRestoreOutcome({ ok: false, restorable: false, error: 'Çöp Kutusunda bulunamadı' }, false).tone, 'error');
+  assert.equal(evaluateTrashRestoreOutcome({ ok: true, restored: true }, false).tone, 'ok');
+
+  // 12g. Tıklama öncesi yerel sınır bannerları üç eylem için de dolu olmalı
+  assert.ok(buildLocalLimitBanner('ram', { isolated: true, requiresPrivilege: true }, false).length >= 3);
+  assert.ok(buildLocalLimitBanner('startup', { isolated: true, dryRun: true }, false).length >= 3);
+  assert.ok(buildLocalLimitBanner('caches', { isolated: true, dryRun: true }, false).length >= 3);
+
+  // 12h. comparePluginSnapshots parametresiz çağrıda tek/sıfır snapshot varken ok:false döner
+  const cmpNoSnap = comparePluginSnapshots({ baseSnapshotId: 'missing', targetSnapshotId: 'missing2' });
+  assert.equal(cmpNoSnap.ok, false);
+  assert.ok(cmpNoSnap.reason);
 });
