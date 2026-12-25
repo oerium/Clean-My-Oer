@@ -1,10 +1,10 @@
 {
   "name": "Clean My OER",
-  "version": "3.2.0",
-  "build": 317,
-  "releaseDate": "2026-12-19",
+  "version": "3.2.1",
+  "build": 318,
+  "releaseDate": "2026-12-25",
   "githubRepo": "oerium/Clean-My-Oer",
   "minMacOS": "14.0",
   "minWindows": "10.0.19041",
-  "notes": "Proje önbellekleri, doğrulanan arşiv kopyaları, temizlik geçmişi ve CPU yükü görünümü."
+  "notes": "Organik Alan Merceği, küçük açılır Asistan, Benzer Fotoğraf/Video, Kurguya Hazırlan, SSD hız testi ve Windows uyum iyileştirmeleri."
 }

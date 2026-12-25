@@ -1,7 +1,7 @@
 {
   "name": "clean-my-oer",
   "productName": "Clean My OER",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "description": "macOS ve Windows için güvenli sistem temizleme ve Alan Merceği uygulaması.",
   "main": "electron/main.js",
   "type": "module",
