@@ -83,3 +83,21 @@ test('3. Organik balonlar: çakışmasız yerleşim, Diğer grubu, vektör ikonl
   assert.equal(appJs.includes('r7-breadcrumbs'), true, 'Tıklanabilir breadcrumb olmalı');
   assert.equal(appJs.includes('r7-file-menu'), true, 'Dosyalar için küçük aksiyon menüsü olmalı');
 });
+
+// 4. Gerçek CSS Sınıf Eşleşmesi & WebKit Görünüm Sıfırlama Regresyon Testi
+test('4. Balon CSS sınıf eşleşmesi: tüm rev7-tone-* sınıfları compact.css içinde tanımlı, -webkit-appearance:none ve renk yedeği var', async () => {
+  const { REV7_BUBBLE_TONES } = await import('../ui/rev7-bubbles.js');
+  const css = fs.readFileSync(path.resolve('ui/compact.css'), 'utf8');
+
+  assert.equal(css.includes('.r7-tone-'), false, 'Eski uyumsuz .r7-tone-* seçicisi kalmamalı');
+  assert.match(css, /\.r7-bubble\s*\{[^}]*-webkit-appearance:\s*none/s, '.r7-bubble içinde -webkit-appearance: none olmalı');
+  assert.match(css, /\.r7-bubble\s*\{[^}]*appearance:\s*none/s, '.r7-bubble içinde appearance: none olmalı');
+  assert.match(css, /\.r7-bubble\s*\{[^}]*background-color:\s*#[0-9a-fA-F]{6}/s, '.r7-bubble sağlam renk yedeğine sahip olmalı');
+  assert.match(css, /\.r7-bubble-name\s*\{[^}]*color:\s*#ffffff/s, 'Balon adı net beyaz olmalı');
+  assert.match(css, /\[data-theme-mode="light"\]\s*\.r7-bubble-stage-wrap/, 'Açık tema sahne stili olmalı');
+
+  for (const tone of REV7_BUBBLE_TONES) {
+    const re = new RegExp(`\\.${tone}\\s*\\{[^}]*radial-gradient[^}]*border-color:`, 's');
+    assert.match(css, re, `${tone} için compact.css içinde gerçek gradyan ve kenarlık stili olmalı`);
+  }
+});

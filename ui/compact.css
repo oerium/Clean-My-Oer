@@ -1351,13 +1351,15 @@ select {
   position: relative;
   width: 100%;
   overflow: hidden;
-  border-radius: 20px;
-  border: 1px solid var(--border);
-  background:
-    radial-gradient(circle at 22% 18%, rgba(124, 58, 237, 0.16), transparent 45%),
-    radial-gradient(circle at 80% 82%, rgba(20, 184, 166, 0.14), transparent 45%),
-    var(--surface);
-  padding: 12px;
+  border-radius: 22px;
+  border: 1px solid rgba(148, 163, 255, 0.22);
+  background-color: #090e21;
+  background-image:
+    radial-gradient(circle at 20% 18%, rgba(124, 58, 237, 0.24), transparent 46%),
+    radial-gradient(circle at 82% 80%, rgba(14, 116, 144, 0.22), transparent 48%),
+    radial-gradient(circle at 52% 48%, rgba(30, 27, 75, 0.52), #070b1a 86%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 18px 42px rgba(4, 7, 20, 0.42);
+  padding: 14px;
 }
 .r7-bubble-stage {
   position: relative;
@@ -1365,13 +1367,25 @@ select {
   min-height: 440px;
 }
 .r7-bubble {
+  -webkit-appearance: none;
+  appearance: none;
   position: absolute;
   transform: translate(-50%, -50%);
   border-radius: 50%;
-  border: 1px solid rgba(196, 181, 253, 0.34);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 10px 26px rgba(15, 23, 42, 0.22);
-  backdrop-filter: blur(12px);
-  color: var(--text);
+  overflow: hidden;
+  box-sizing: border-box;
+  background-color: #261b52;
+  background-image: radial-gradient(circle at 32% 26%, rgba(168, 85, 247, 0.56), rgba(76, 29, 149, 0.72) 72%, rgba(30, 18, 72, 0.9) 100%);
+  border: 1.25px solid rgba(216, 180, 254, 0.46);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.36),
+    inset 0 -10px 22px rgba(5, 8, 24, 0.38),
+    0 14px 32px rgba(4, 8, 24, 0.48),
+    0 0 22px rgba(124, 58, 237, 0.22);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: #ffffff;
+  font-family: inherit;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1380,37 +1394,173 @@ select {
   padding: 8px;
   text-align: center;
   cursor: pointer;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.2s ease;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.22s ease, filter 0.18s ease;
+}
+.r7-bubble::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(ellipse 68% 52% at 32% 22%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.08) 44%, transparent 72%);
+  pointer-events: none;
 }
 .r7-bubble:hover {
-  transform: translate(-50%, -50%) scale(1.05);
-  border-color: rgba(196, 181, 253, 0.65);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 14px 34px rgba(124, 58, 237, 0.32);
-  z-index: 6;
+  transform: translate(-50%, -50%) scale(1.055);
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow:
+    inset 0 1px 2px rgba(255, 255, 255, 0.5),
+    inset 0 -10px 22px rgba(5, 8, 24, 0.32),
+    0 18px 38px rgba(4, 8, 24, 0.58),
+    0 0 30px rgba(167, 139, 250, 0.4);
+  z-index: 8;
 }
-.r7-tone-purple { background: radial-gradient(circle at 30% 25%, rgba(168, 85, 247, 0.42), rgba(109, 40, 217, 0.26) 76%); }
-.r7-tone-indigo { background: radial-gradient(circle at 30% 25%, rgba(129, 140, 248, 0.42), rgba(67, 56, 202, 0.26) 76%); }
-.r7-tone-teal   { background: radial-gradient(circle at 30% 25%, rgba(45, 212, 191, 0.38), rgba(15, 118, 110, 0.24) 76%); }
-.r7-tone-violet { background: radial-gradient(circle at 30% 25%, rgba(192, 132, 252, 0.40), rgba(91, 33, 182, 0.25) 76%); }
-.r7-tone-cyan   { background: radial-gradient(circle at 30% 25%, rgba(56, 189, 248, 0.38), rgba(14, 116, 144, 0.24) 76%); }
-[data-theme-mode="light"] .r7-bubble {
-  border-color: rgba(109, 40, 217, 0.24);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 8px 20px rgba(79, 70, 229, 0.12);
+.r7-bubble:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 3px;
+  z-index: 9;
 }
-.r7-bubble-icon { opacity: 0.9; display: inline-flex; }
+/* Gerçek balon ton sınıfları (rev7-bubbles.js ile birebir eşleşir) */
+.rev7-tone-purple {
+  background-color: #2e1a66;
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(192, 132, 252, 0.44), transparent 62%),
+    radial-gradient(circle at 30% 24%, rgba(168, 85, 247, 0.68), rgba(88, 28, 135, 0.82) 70%, rgba(36, 15, 76, 0.94) 100%);
+  border-color: rgba(216, 180, 254, 0.54);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.38),
+    inset 0 -10px 22px rgba(18, 7, 44, 0.45),
+    0 14px 32px rgba(4, 8, 24, 0.5),
+    0 0 24px rgba(147, 51, 234, 0.28);
+}
+.rev7-tone-indigo {
+  background-color: #1e2466;
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(165, 180, 252, 0.42), transparent 62%),
+    radial-gradient(circle at 30% 24%, rgba(99, 102, 241, 0.68), rgba(49, 46, 129, 0.84) 70%, rgba(20, 22, 68, 0.94) 100%);
+  border-color: rgba(165, 180, 252, 0.54);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.38),
+    inset 0 -10px 22px rgba(12, 15, 48, 0.45),
+    0 14px 32px rgba(4, 8, 24, 0.5),
+    0 0 24px rgba(99, 102, 241, 0.28);
+}
+.rev7-tone-teal {
+  background-color: #0e3b46;
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(94, 234, 212, 0.36), transparent 62%),
+    radial-gradient(circle at 30% 24%, rgba(20, 184, 166, 0.62), rgba(15, 118, 110, 0.82) 70%, rgba(10, 52, 58, 0.94) 100%);
+  border-color: rgba(94, 234, 212, 0.5);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.36),
+    inset 0 -10px 22px rgba(6, 30, 36, 0.45),
+    0 14px 32px rgba(4, 8, 24, 0.5),
+    0 0 24px rgba(20, 184, 166, 0.26);
+}
+.rev7-tone-violet {
+  background-color: #381866;
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(232, 121, 249, 0.38), transparent 62%),
+    radial-gradient(circle at 30% 24%, rgba(192, 132, 252, 0.64), rgba(107, 33, 168, 0.82) 70%, rgba(44, 14, 78, 0.94) 100%);
+  border-color: rgba(233, 213, 255, 0.5);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.38),
+    inset 0 -10px 22px rgba(24, 8, 46, 0.45),
+    0 14px 32px rgba(4, 8, 24, 0.5),
+    0 0 24px rgba(192, 132, 252, 0.26);
+}
+.rev7-tone-cyan {
+  background-color: #0c3558;
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(125, 211, 252, 0.4), transparent 62%),
+    radial-gradient(circle at 30% 24%, rgba(56, 189, 248, 0.64), rgba(3, 105, 161, 0.84) 70%, rgba(10, 42, 74, 0.94) 100%);
+  border-color: rgba(125, 211, 252, 0.52);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.38),
+    inset 0 -10px 22px rgba(6, 26, 48, 0.45),
+    0 14px 32px rgba(4, 8, 24, 0.5),
+    0 0 24px rgba(14, 165, 233, 0.28);
+}
+
+/* Açık tema: kontrastlı, okunaklı, yumuşak derinlikli sahne ve cam küreler */
+[data-theme-mode="light"] .r7-bubble-stage-wrap,
+[data-surface="light"] .r7-bubble-stage-wrap {
+  background-color: #e8eefb;
+  background-image:
+    radial-gradient(circle at 18% 18%, rgba(124, 58, 237, 0.14), transparent 46%),
+    radial-gradient(circle at 84% 82%, rgba(14, 116, 144, 0.14), transparent 48%),
+    linear-gradient(180deg, #eef3ff 0%, #e2e9fa 100%);
+  border-color: rgba(99, 102, 241, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 10px 26px rgba(30, 41, 59, 0.08);
+}
+[data-theme-mode="light"] .r7-bubble,
+[data-surface="light"] .r7-bubble {
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.48),
+    inset 0 -8px 18px rgba(15, 23, 42, 0.26),
+    0 10px 24px rgba(30, 41, 59, 0.22);
+}
+
+.r7-bubble-icon {
+  position: relative;
+  z-index: 1;
+  color: rgba(255, 255, 255, 0.95);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 2px 5px rgba(4, 8, 24, 0.4));
+  flex-shrink: 0;
+}
 .r7-bubble-name {
+  position: relative;
+  z-index: 1;
+  color: #ffffff;
   font-size: 12px;
   font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -0.01em;
   max-width: 88%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-shadow: 0 1px 6px rgba(4, 8, 24, 0.68);
 }
 .r7-bubble-size {
+  position: relative;
+  z-index: 1;
+  color: #dbeafe;
   font-size: 11px;
   font-weight: 600;
-  color: var(--muted);
+  line-height: 1.1;
   white-space: nowrap;
+  text-shadow: 0 1px 4px rgba(4, 8, 24, 0.56);
+}
+.r7-bubble-lg {
+  gap: 5px;
+  padding: 12px;
+}
+.r7-bubble-lg .r7-bubble-name {
+  font-size: 14.5px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+.r7-bubble-lg .r7-bubble-size {
+  font-size: 12.5px;
+  color: #e0ecff;
+}
+.r7-bubble-sm {
+  gap: 1px;
+  padding: 4px;
+}
+.r7-bubble-sm .r7-bubble-icon {
+  transform: scale(0.84);
+}
+.r7-bubble-sm .r7-bubble-name {
+  font-size: 10px;
+  max-width: 90%;
+}
+.r7-bubble-sm .r7-bubble-size {
+  font-size: 9px;
 }
 
 /* Dosya Küçük Aksiyon Menüsü */

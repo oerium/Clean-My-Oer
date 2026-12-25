@@ -1274,23 +1274,25 @@ async function loadSpaceLens(dirPath = null) {
       if (mode === 'bubble' && !otherItemsOverride) {
         const stageW = Math.max(640, Math.min(960, (bodyEl.clientWidth || 780) - 24));
         const stageH = 440;
-        const { nodes } = layoutOrganicBubbles(entries, stageW, stageH, 11);
+        const { nodes, height: layoutH } = layoutOrganicBubbles(entries, stageW, stageH, 11);
 
         bodyEl.innerHTML = `
           <div class="r7-bubble-stage-wrap">
             ${nodes.length === 0
               ? `<div style="color:var(--muted);font-size:13px;text-align:center;padding:48px;">${en ? 'This folder is empty.' : 'Bu klasör boş.'}</div>`
-              : `<div class="r7-bubble-stage" style="height:${stageH}px;">
+              : `<div class="r7-bubble-stage" style="height:${layoutH}px;">
                   ${nodes.map((n, idx) => {
                     const diam = n.r * 2;
+                    const sizeCls = n.r >= 68 ? 'r7-bubble-lg' : (n.r < 48 ? 'r7-bubble-sm' : 'r7-bubble-md');
                     const label = n.isOther ? (en ? n.nameEn : n.name) : n.name;
-                    const iconHtml = n.isOther ? otherSvg(16) : (n.isDir ? folderSvg(n.r >= 62 ? 20 : 16) : fileSvg(15));
+                    const iconSize = n.r >= 68 ? 26 : (n.r >= 48 ? 19 : 14);
+                    const iconHtml = n.r < 34 ? '' : (n.isOther ? otherSvg(iconSize) : (n.isDir ? folderSvg(iconSize) : fileSvg(iconSize)));
                     return `
-                      <button type="button" class="r7-bubble ${n.tone}" data-bidx="${idx}"
+                      <button type="button" class="r7-bubble ${sizeCls} ${n.tone}" data-bidx="${idx}"
                         aria-label="${escapeHtml(label)} ${formatBytes(n.bytes)}"
                         title="${escapeHtml(label)} — ${formatBytes(n.bytes)} (${n.percent}%)"
                         style="left:${(n.x / stageW) * 100}%;top:${n.y}px;width:${diam}px;height:${diam}px;">
-                        <span class="r7-bubble-icon">${iconHtml}</span>
+                        ${iconHtml ? `<span class="r7-bubble-icon">${iconHtml}</span>` : ''}
                         <span class="r7-bubble-name">${escapeHtml(label)}</span>
                         <span class="r7-bubble-size">${formatBytes(n.bytes)}</span>
                       </button>
