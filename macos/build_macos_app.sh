@@ -2,8 +2,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('$ROOT_DIR/version.json','utf8')).version)")"
-BUILD_NUM="$(node -e "console.log(JSON.parse(require('fs').readFileSync('$ROOT_DIR/version.json','utf8')).build)")"
+NODE_BIN="${NODE_BIN:-$(command -v node || echo /usr/local/bin/node)}"
+VERSION="$("$NODE_BIN" -e "console.log(JSON.parse(require('fs').readFileSync('$ROOT_DIR/version.json','utf8')).version)")"
+BUILD_NUM="$("$NODE_BIN" -e "console.log(JSON.parse(require('fs').readFileSync('$ROOT_DIR/version.json','utf8')).build)")"
 APP_NAME="Clean My OER"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
@@ -40,6 +41,43 @@ swiftc -O -D "${OER_BUILD_MODE:-OTA_PRODUCTION}" -swift-version 5 -target x86_64
 lipo -create -output "$APP_BUNDLE/Contents/MacOS/OERTemizlikRobotu" \
   "$TMP_BIN_DIR/OERTemizlikRobotu-arm64" \
   "$TMP_BIN_DIR/OERTemizlikRobotu-x86_64"
+
+# 3b. Native Swift medya yardımcıları Universal ikilileri (PhotoReview + MediaFingerprint)
+mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
+
+if [ ! -f "$ROOT_DIR/macos/PhotoReview.swift" ] || [ ! -f "$ROOT_DIR/macos/MediaFingerprint.swift" ]; then
+  echo "HATA: macos/PhotoReview.swift veya macos/MediaFingerprint.swift eksik!"
+  exit 1
+fi
+
+swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
+  -framework Vision -framework ImageIO -framework Foundation \
+  "$ROOT_DIR/macos/PhotoReview.swift" \
+  -o "$TMP_BIN_DIR/PhotoReview-arm64"
+swiftc -O -swift-version 5 -target x86_64-apple-macos14.0 \
+  -framework Vision -framework ImageIO -framework Foundation \
+  "$ROOT_DIR/macos/PhotoReview.swift" \
+  -o "$TMP_BIN_DIR/PhotoReview-x86_64"
+lipo -create -output "$APP_BUNDLE/Contents/Resources/bin/PhotoReview" \
+  "$TMP_BIN_DIR/PhotoReview-arm64" \
+  "$TMP_BIN_DIR/PhotoReview-x86_64"
+chmod 755 "$APP_BUNDLE/Contents/Resources/bin/PhotoReview"
+codesign --force --sign - "$APP_BUNDLE/Contents/Resources/bin/PhotoReview"
+
+swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
+  -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework ImageIO -framework CoreGraphics -framework Foundation \
+  "$ROOT_DIR/macos/MediaFingerprint.swift" \
+  -o "$TMP_BIN_DIR/MediaFingerprint-arm64"
+swiftc -O -swift-version 5 -target x86_64-apple-macos14.0 \
+  -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework ImageIO -framework CoreGraphics -framework Foundation \
+  "$ROOT_DIR/macos/MediaFingerprint.swift" \
+  -o "$TMP_BIN_DIR/MediaFingerprint-x86_64"
+lipo -create -output "$APP_BUNDLE/Contents/Resources/bin/MediaFingerprint" \
+  "$TMP_BIN_DIR/MediaFingerprint-arm64" \
+  "$TMP_BIN_DIR/MediaFingerprint-x86_64"
+chmod 755 "$APP_BUNDLE/Contents/Resources/bin/MediaFingerprint"
+codesign --force --sign - "$APP_BUNDLE/Contents/Resources/bin/MediaFingerprint"
+
 rm -rf "$TMP_BIN_DIR"
 
 # 4. Çekirdek ve arayüz dosyalarını .app içine kopyala (özel not yok, sadece çalışma dosyaları)
@@ -108,10 +146,26 @@ EOF
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
-# 6b. Paket yapısı denetimi (güncelleyici bu dosyaları şart koşar)
+# 6b. Paket yapısı ve Universal ikili doğrulaması (güncelleyici ve medya modülleri bu dosyaları şart koşar)
+test -x "$APP_BUNDLE/Contents/MacOS/OERTemizlikRobotu"
 test -x "$APP_BUNDLE/Contents/Resources/bin/node"
+test -x "$APP_BUNDLE/Contents/Resources/bin/PhotoReview"
+test -x "$APP_BUNDLE/Contents/Resources/bin/MediaFingerprint"
+for ubin in \
+  "$APP_BUNDLE/Contents/MacOS/OERTemizlikRobotu" \
+  "$APP_BUNDLE/Contents/Resources/bin/node" \
+  "$APP_BUNDLE/Contents/Resources/bin/PhotoReview" \
+  "$APP_BUNDLE/Contents/Resources/bin/MediaFingerprint"; do
+  info="$(lipo -info "$ubin")"
+  echo "    Universal kontrolü: $info"
+  echo "$info" | grep -q "arm64" || { echo "HATA: arm64 eksik: $ubin"; exit 1; }
+  echo "$info" | grep -q "x86_64" || { echo "HATA: x86_64 eksik: $ubin"; exit 1; }
+done
 test -f "$APP_BUNDLE/Contents/Resources/app/core/server.mjs"
+test -f "$APP_BUNDLE/Contents/Resources/app/core/rev6.mjs"
+test -f "$APP_BUNDLE/Contents/Resources/app/ui/rev7-bubbles.js"
 "$APP_BUNDLE/Contents/Resources/bin/node" --check "$APP_BUNDLE/Contents/Resources/app/core/server.mjs"
+"$APP_BUNDLE/Contents/Resources/bin/MediaFingerprint" --photo >/dev/null
 
 # 7. .zip ve .dmg paketlerini üret (Universal)
 ZIP_OUT="$DIST_DIR/Clean-My-OER-${VERSION}-macOS-Universal.zip"
