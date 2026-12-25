@@ -130,7 +130,14 @@ jobs:
             Invoke-WebRequest 'https://github.com/oerium/Clean-My-Oer/releases/download/v3.2.0/Clean-My-OER-Setup-3.2.0.exe' -OutFile $base
             if ((Get-FileHash $base).Hash -ne 'bef515ac99a08948d128c91cc6e9efea5e2f6fd5196537ef199b8c3ad4272f5d') { throw 'Previous installer digest mismatch' }
           }
-          $installed = Start-Process -FilePath $base -ArgumentList '/S' -PassThru -Wait
+          $installed = $null
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            Start-Sleep -Seconds 3
+            $installed = Start-Process -FilePath $base -ArgumentList '/S' -PassThru -Wait
+            if ($installed.ExitCode -eq 0) { break }
+            Write-Warning "Baseline setup attempt $attempt exited with $($installed.ExitCode); retrying..."
+            Start-Sleep -Seconds 4
+          }
           if ($installed.ExitCode -ne 0) { throw "Baseline setup failed: $($installed.ExitCode)" }
           $targets = @(Get-ChildItem "$env:LOCALAPPDATA/Programs" -File -Recurse -Filter 'OER Temizlik Robotu.exe')
           if ($targets.Count -ne 1) { throw "Expected one installed OER Temizlik Robotu.exe, found $($targets.Count)" }
