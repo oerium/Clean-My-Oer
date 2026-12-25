@@ -622,6 +622,10 @@ export async function scanOrphanedLeftovers() {
       for (const name of entries) {
         const clean = name.replace(/\.app$/i, '').toLowerCase().replace(/[^a-z0-9]/g, '');
         if (clean.length >= 3) installedTokens.add(clean);
+        if (process.platform === 'darwin' && name.endsWith('.app')) {
+          const id = await readBundleId(path.join(dir,name));
+          if (id) installedTokens.add(id.toLowerCase().replace(/[^a-z0-9]/g,''));
+        }
       }
     } catch {
       // Erişim yok
@@ -656,7 +660,7 @@ export async function scanOrphanedLeftovers() {
       for (const e of entries.slice(0, 180)) {
         if (e.name.startsWith('.')) continue;
         const lower = e.name.toLowerCase();
-        if (lower.startsWith('com.apple.') || lower.startsWith('group.com.apple.')) continue;
+        if (e.isSymbolicLink() || lower.startsWith('com.apple.') || lower.startsWith('group.') || lower.includes('shared')) continue;
 
         const norm = lower.replace(/\.plist$/i, '').replace(/[^a-z0-9]/g, '');
         if (norm.length < 4) continue;

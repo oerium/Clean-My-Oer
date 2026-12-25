@@ -23,7 +23,7 @@ function isContainerTargetDir(absPath) {
   const containerLists = [
     ...(targets.junk || []),
     ...(targets.creative || []),
-    ...(targets.mail || []),
+
   ];
   const norm = process.platform === 'win32' ? absPath.toLowerCase() : absPath;
   return containerLists.some((t) => {
@@ -38,7 +38,7 @@ function isSafeCacheOrLogDescendant(absPath) {
   const safeRoots = [
     ...(targets.junk || []),
     ...(targets.creative || []),
-    ...(targets.mail || []),
+
   ].filter((t) => t.safe).map((t) => path.resolve(t.path));
 
   const norm = process.platform === 'win32' ? absPath.toLowerCase() : absPath;
@@ -108,8 +108,8 @@ async function deleteSingleItem(abs, { mode, allowCacheDirectFallback, allowAdmi
  * F-01 / F-02: Bir öğeyi silmeden önce içini denetler.
  * - Buluttaki (indirilmemiş) dosya/klasör asla silinmez.
  * - Klasörün içinde beyaz liste, korunan kök veya .prproj/.aep/.drp/.kdbx varsa silinmez.
- * - Önbellek/log ağaçlarında derin uzantı taraması atlanır (yalnızca yol çapaları denetlenir).
- * - Alt ağaç çok büyükse ve işlem kalıcıysa (geri alınamaz) güvenli tarafta kalınıp atlanır.
+ * - Önbellek ve günlük dizinlerinde de korunan dosyalar denetlenir.
+ * - Tam denetlenemeyen dizinler atlanır.
  * Engelleme gerekçesini (string) veya null döner.
  */
 async function guardTreeForDeletion(abs, lst, settings, { permanent }) {
@@ -121,14 +121,14 @@ async function guardTreeForDeletion(abs, lst, settings, { permanent }) {
   }
   if (lst.isSymbolicLink()) return null;
 
-  const cacheTree = isSafeCacheOrLogDescendant(abs);
+
   const res = await findProtectedInside(abs, settings.whitelist, {
-    maxEntries: cacheTree ? 0 : 50000,
-    isCloudPlaceholder: cacheTree ? null : (p) => safeIsCloudPlaceholder(p),
+    maxEntries: 50000,
+    isCloudPlaceholder: (p) => safeIsCloudPlaceholder(p),
   });
   if (res.protected) return res.reason;
-  if (res.incomplete && !cacheTree && permanent) {
-    return 'Klasör çok büyük olduğu için içi tam denetlenemedi; kalıcı silme yerine Çöp Kutusu kipini kullanın';
+  if (res.incomplete) {
+    return 'Klasör çok büyük olduğu için içi tam denetlenemedi; işlem atlandı';
   }
   return null;
 }
@@ -145,9 +145,10 @@ async function safeIsCloudPlaceholder(p, st = null) {
 /** Seçilen yolları güvenli biçimde siler (veya Dry-Run simülasyonu yapar). */
 export async function cleanPaths(paths = [], options = {}) {
   const settings = loadSettings();
-  const dryRun = options.dryRun !== undefined ? Boolean(options.dryRun) : settings.dryRunMode;
+  const dryRun = settings.dryRunMode || Boolean(options.dryRun);
   const mode = options.mode || settings.deleteMode || 'trash'; // 'trash' | 'permanent'
-  const allowAdminPrompt = Boolean(options.allowAdminPrompt);
+  if (!['trash','permanent'].includes(mode)) throw Error('Geçersiz işlem');
+  const allowAdminPrompt = false;
 
   const results = {
     dryRun,
@@ -252,132 +253,6 @@ export async function cleanPaths(paths = [], options = {}) {
   }
 
   try { recordCleanup(results); } catch(e) { writeLog('WARN','Geçmiş yazılamadı',{error:e.message}); }
-  return results;
-}
-
-/** Tek bir dosyanın üzerine sıfır yazıp kalıcı olarak yok eder (Shredder). Boyut sınırı yoktur (F-06). */
-async function overwriteAndUnlinkFile(filePath) {
-  const st = await fsp.lstat(filePath);
-  if (st.isSymbolicLink()) {
-    await fsp.unlink(filePath); // bağ kaldırılır, hedefe asla yazılmaz
-    return 0;
-  }
-  // F-02: Bulut yer tutucusunu açmak dosyayı buluttan indirir; ezmek tüm cihazlarda bozar.
-  if (await safeIsCloudPlaceholder(filePath, st)) {
-    const err = new Error('Bulutta duran (indirilmemiş) dosya öğütülmez');
-    err.code = 'OER_CLOUD';
-    throw err;
-  }
-  const size = st.size || 0;
-  if (size > 0) {
-    const fh = await fsp.open(filePath, 'r+');
-    try {
-      const chunk = Buffer.alloc(Math.min(4 * 1024 * 1024, size), 0);
-      let written = 0;
-      while (written < size) {
-        const len = Math.min(chunk.length, size - written);
-        await fh.write(chunk, 0, len, written);
-        written += len;
-      }
-      await fh.sync();
-    } finally {
-      await fh.close();
-    }
-  }
-  await fsp.unlink(filePath);
-  return size;
-}
-
-/** Dosya/klasör öğütücü (Shredder) — SSD/FileVault uyarısı UI'da zorunludur. */
-export async function shredPaths(paths = [], options = {}) {
-  const settings = loadSettings();
-  const dryRun = options.dryRun !== undefined ? Boolean(options.dryRun) : settings.dryRunMode;
-  const results = { dryRun, shreddedCount: 0, skippedCount: 0, freedBytes: 0, shredded: [], skipped: [] };
-
-  for (const rawPath of paths || []) {
-    if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
-    const abs = path.resolve(rawPath);
-    const guard = isPathProtectedForDeletion(abs, settings.whitelist);
-    if (guard.protected) {
-      results.skippedCount++;
-      results.skipped.push({ path: abs, reason: guard.reason });
-      continue;
-    }
-    let lst0 = null;
-    try {
-      lst0 = await fsp.lstat(abs);
-    } catch {
-      results.skippedCount++;
-      results.skipped.push({ path: abs, reason: 'Bulunamadı' });
-      continue;
-    }
-    // Öğütme geri alınamaz: klasör içi tam denetlenmeli (F-01)
-    const innerBlock = await guardTreeForDeletion(abs, lst0, settings, { permanent: true });
-    if (innerBlock) {
-      results.skippedCount++;
-      results.skipped.push({ path: abs, reason: innerBlock });
-      writeLog('WARN', 'Shredder korunan içerik nedeniyle durdu', { path: abs, reason: innerBlock });
-      continue;
-    }
-
-    const m = await measurePath(abs, { maxDepth: 5, maxEntries: 2000 });
-    if (dryRun) {
-      results.shreddedCount++;
-      results.freedBytes += m.bytes;
-      results.shredded.push({ path: abs, bytes: m.bytes, simulated: true });
-      continue;
-    }
-
-    try {
-      const st = await fsp.lstat(abs);
-      if (st.isFile() || st.isSymbolicLink()) {
-        await overwriteAndUnlinkFile(abs);
-      } else if (st.isDirectory()) {
-        // Her alt öğe tek tek denetlenir; korunan öğe kalırsa üst klasörler silinmez (F-01)
-        let keptAny = false;
-        const walkAndShred = async (dir) => {
-          let keptHere = false;
-          const list = await fsp.readdir(dir, { withFileTypes: true });
-          for (const e of list) {
-            const p = path.join(dir, e.name);
-            const g = isPathProtectedForDeletion(p, settings.whitelist);
-            if (g.protected || isProtectedExtension(p)) {
-              keptHere = true;
-              results.skipped.push({ path: p, reason: g.reason || 'Korunan dosya türü' });
-              continue;
-            }
-            if (e.isDirectory() && !e.isSymbolicLink()) {
-              const childKept = await walkAndShred(p);
-              if (childKept) { keptHere = true; continue; }
-              await fsp.rmdir(p);
-            } else {
-              try {
-                await overwriteAndUnlinkFile(p);
-              } catch (err) {
-                if (err.code !== 'OER_CLOUD') throw err;
-                keptHere = true;
-                results.skipped.push({ path: p, reason: err.message });
-              }
-            }
-          }
-          if (keptHere) keptAny = true;
-          return keptHere;
-        };
-        const keptRoot = await walkAndShred(abs);
-        if (!keptRoot) await fsp.rmdir(abs);
-        if (keptAny) writeLog('WARN', 'Shredder bazı korunan öğeleri atladı', { path: abs });
-      }
-      results.shreddedCount++;
-      results.freedBytes += m.bytes;
-      results.shredded.push({ path: abs, bytes: m.bytes, simulated: false });
-      writeLog('INFO', 'Dosya kalıcı öğütüldü (Shredder)', { path: abs, bytes: m.bytes });
-    } catch (err) {
-      results.skippedCount++;
-      results.skipped.push({ path: abs, reason: err.message });
-      writeLog('ERROR', 'Shredder hatası', { path: abs, error: err.message });
-    }
-  }
-
   return results;
 }
 

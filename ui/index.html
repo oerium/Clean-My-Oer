@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Clean My OER</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="compact.css" />
   <script nonce="__CSP_NONCE__">
     window.__OER_SESSION_TOKEN__ = "__SESSION_TOKEN__";
   </script>
@@ -28,37 +29,8 @@
         </div>
       </div>
 
-      <div class="nav-group" data-i18n="nav.groupOverview">Genel Bakış</div>
-      <button class="nav-btn active" data-view="smart"><span class="nav-icon">✦</span><span data-i18n="nav.smart">Akıllı Bakım</span></button>
-
-      <div class="nav-group" data-i18n="nav.groupCleanup">Temizlik</div>
-      <button class="nav-btn" data-view="junk"><span class="nav-icon">◈</span><span data-i18n="nav.junk">Sistem Önbelleği</span></button>
-      <button class="nav-btn" data-view="energy"><span class="nav-icon">ϟ</span><span data-i18n="nav.energy">Enerji Etkisi</span></button>
-      <button class="nav-btn" data-view="creative"><span class="nav-icon">▶</span><span data-i18n="nav.creative">Kurgu &amp; Render</span></button>
-      <button class="nav-btn" data-view="clutter"><span class="nav-icon">◫</span><span data-i18n="nav.clutter">İndirme &amp; Arşiv</span></button>
-      <button class="nav-btn" data-view="mail"><span class="nav-icon">✉</span><span data-i18n="nav.mail">E-Posta Ekleri</span></button>
-      <button class="nav-btn" data-view="trash"><span class="nav-icon">⌫</span><span data-i18n="nav.trash">Çöp Kutusu</span></button>
-
-      <div class="nav-group" data-i18n="nav.groupOptimize">Koruma &amp; Performans</div>
-      <button class="nav-btn" data-view="security"><span class="nav-icon">⛨</span><span data-i18n="nav.security">Güvenlik Kalkanı</span></button>
-      <button class="nav-btn" data-view="privacy"><span class="nav-icon">◉</span><span data-i18n="nav.privacy">Gizlilik</span></button>
-      <button class="nav-btn" data-view="startup"><span class="nav-icon">⚡</span><span data-i18n="nav.startup">Başlangıç Öğeleri</span></button>
-      <button class="nav-btn" data-view="maintenance"><span class="nav-icon">⚙</span><span data-i18n="nav.maintenance">Sistem Bakımı</span></button>
-
-      <div class="nav-group" data-i18n="nav.groupApps">Uygulamalar &amp; Disk</div>
-      <button class="nav-btn" data-view="apps"><span class="nav-icon">◰</span><span data-i18n="nav.apps">Uygulama Kaldırıcı</span></button>
-      <button class="nav-btn" data-view="leftovers"><span class="nav-icon">✧</span><span data-i18n="nav.leftovers">Silinmiş Uygulama Atıkları</span></button>
-      <button class="nav-btn" data-view="extensions"><span class="nav-icon">◧</span><span data-i18n="nav.extensions">Eklentiler</span></button>
-      <button class="nav-btn" data-view="spacelens"><span class="nav-icon">◎</span><span data-i18n="nav.spacelens">Alan Merceği</span></button>
-      <button class="nav-btn" data-view="studio"><span class="nav-icon">◩</span><span data-i18n="nav.studio">Proje ve Arşiv</span></button>
-      <button class="nav-btn" data-view="history"><span class="nav-icon">◴</span><span data-i18n="nav.history">Temizlik Geçmişi</span></button>
-      <button class="nav-btn" data-view="large"><span class="nav-icon">❐</span><span data-i18n="nav.large">Büyük &amp; Kopya Dosyalar</span></button>
-      <button class="nav-btn" data-view="drives"><span class="nav-icon">⛁</span><span data-i18n="nav.drives">Diskler &amp; Bulut</span></button>
-      <button class="nav-btn" data-view="shredder"><span class="nav-icon">⊘</span><span data-i18n="nav.shredder">Dosya Öğütücü</span></button>
-
-      <div class="nav-group">Sistem</div>
-      <button class="nav-btn" data-view="settings"><span class="nav-icon">◐</span><span data-i18n="nav.settings">Ayarlar &amp; Renkler</span></button>
-
+      <nav id="sections" aria-label="Bölümler"></nav>
+      <button class="nav-btn" data-view="settings" style="margin-top:auto"><span class="nav-icon">⚙</span><span data-i18n="nav.settings">Ayarlar</span></button>
       <div class="sidebar-footer" id="sidebar-platform-info">Yerel Çekirdek Hazır</div>
     </aside>
 
@@ -69,10 +41,11 @@
           <span class="pill pill-warn" id="dryrun-badge" style="display:none;">Simülasyon Modu Aktif</span>
           <span class="pill" id="mode-badge">Güvenli Kip: Çöp Kutusu</span>
           <button class="btn btn-sm btn-update-available" id="quick-update" hidden>↻ Güncelle</button>
-          <button class="btn btn-sm" id="btn-quick-theme" data-goto="settings">◐ Renkler</button>
+          <button class="btn btn-sm" id="btn-quick-theme" data-goto="settings" aria-label="Renk ayarları" title="Renk ayarları">◐</button>
         </div>
       </header>
 
+      <nav id="subnav" aria-label="Araçlar"></nav>
       <section class="content-scroll" id="view-root" aria-live="polite"></section>
     </main>
   </div>

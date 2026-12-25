@@ -13,6 +13,7 @@
  * - Sıkı statik yol çözümleme (path traversal / prefix-bypass engelli).
  */
 
+import {review,requireIdleEditor} from './review.mjs';
 import {processLoad} from './load.mjs';
 import {studioScan, studioAction} from './studio.mjs';
 import {history} from './history.mjs';
@@ -45,9 +46,8 @@ import {
   scanSpaceLens,
   scanLargeAndDuplicates,
 } from './scanners.mjs';
-import { cleanPaths, cleanAdobeCaches, shredPaths, checkGitHubUpdate, installGitHubUpdate } from './cleaner.mjs';
+import { cleanPaths, cleanAdobeCaches, checkGitHubUpdate, installGitHubUpdate } from './cleaner.mjs';
 import { safeMovePath } from './file-ops.mjs';
-import { startScheduler, isSchedulerRunning } from './scheduler.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -114,11 +114,10 @@ let lastActivityAt = Date.now();
 const NON_BUSY_ROUTES = new Set(['GET /api/busy', 'GET /api/meta', 'GET /api/stats', 'GET /api/settings', 'GET /api/logs', 'GET /api/update/check']);
 
 export function getBusyState() {
-  const busy = busyCount > 0 || isSchedulerRunning();
+  const busy = busyCount > 0;
   return { busy, active: busyCount, idleMs: busy ? 0 : Date.now() - lastActivityAt };
 }
 
-export { startScheduler };
 
 /** API yönlendirici — hem HTTP sunucusu hem Electron IPC aynı çekirdek fonksiyonları kullanır. */
 export async function dispatchApi(route, payload = {}, query = {}) {
@@ -137,7 +136,10 @@ export async function dispatchApi(route, payload = {}, query = {}) {
 
 async function dispatchApiInner(route, payload = {}, query = {}) {
   const manifest = loadVersionManifest();
+  if (loadSettings().dryRunMode && ['POST /api/move','POST /api/maintenance/run','POST /api/startup/toggle'].includes(route)) throw Error('Simülasyonda bu işlem kapalı.');
+  if (['POST /api/clean','POST /api/clean/adobe','POST /api/studio/action'].includes(route) && !loadSettings().dryRunMode && (route.endsWith("/action") || !payload.dryRun)) await requireIdleEditor();
   switch (route) {
+    case 'POST /api/review': return review(payload);
     case 'GET /api/meta':
       return {
         name: manifest.name,
@@ -180,15 +182,13 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
     case 'POST /api/clean/adobe':
       return cleanAdobeCaches(payload.paths || [], {
         dryRun: payload.dryRun,
-        mode: payload.mode,
+        mode: 'trash',
       });
     case 'POST /api/move':
       return safeMovePath(payload.src, payload.dest, {
         overwrite: Boolean(payload.overwrite),
         uniqueOnConflict: Boolean(payload.uniqueOnConflict),
       });
-    case 'GET /api/scan/mail':
-      return scanCategory('mail');
     case 'GET /api/scan/privacy':
       return scanCategory('privacy');
     case 'GET /api/scan/clutter':
@@ -218,15 +218,11 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
     case 'POST /api/clean':
       return cleanPaths(payload.paths || [], {
         dryRun: payload.dryRun,
-        mode: payload.mode,
-        allowAdminPrompt: Boolean(payload.allowAdminPrompt),
+        mode: 'trash',
+        allowAdminPrompt: false,
       });
-    case 'POST /api/trash/empty':
-      return platform.emptyTrash();
     case 'POST /api/permissions/fda':
       return platform.openFullDiskAccessSettings();
-    case 'POST /api/shred':
-      return shredPaths(payload.paths || [], { dryRun: payload.dryRun });
     case 'POST /api/reveal':
       return platform.revealInFileManager(payload.path);
     case 'GET /api/update/check':
@@ -343,7 +339,6 @@ export function startLocalServer(opts = {}) {
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   startLocalServer().then(({ port, token }) => {
     process.stdout.write(`${JSON.stringify({ ready: true, port, token })}\n`);
-    startScheduler({ isBusy: () => busyCount > 0 });
   }).catch((err) => {
     process.stderr.write(`Sunucu başlatılamadı: ${err.message}\n`);
     process.exit(1);

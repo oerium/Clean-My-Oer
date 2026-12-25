@@ -183,12 +183,12 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
     private func createWindow() {
         let rect = NSRect(x: 0, y: 0, width: 1220, height: 780)
-        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         let win = NSWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
         win.title = kAppDisplayName
-        win.titlebarAppearsTransparent = true
-        win.titleVisibility = .hidden
-        win.isMovableByWindowBackground = true
+        win.titlebarAppearsTransparent = false
+        win.titleVisibility = .visible
+        win.isMovable = true
         win.minSize = NSSize(width: 920, height: 620)
         win.backgroundColor = NSColor(red: 0.043, green: 0.067, blue: 0.090, alpha: 1.0)
         win.isReleasedWhenClosed = false

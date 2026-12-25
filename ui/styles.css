@@ -696,3 +696,19 @@ html, body {
   border-radius: 999px;
   display: inline-block;
 }
+
+/* Mac25 */
+.sidebar {padding-top:18px}
+#sections {display:grid;gap:6px;margin:18px 0}
+#sections .nav-btn {min-height:46px;font-weight:600}
+.sidebar-footer {margin-top:12px}
+#subnav {display:flex;gap:6px;flex-wrap:wrap;padding:14px 22px 0}
+#subnav:empty {display:none}
+#subnav button {border:1px solid transparent;padding:8px 11px;background:transparent;color:var(--muted);font:inherit;font-size:13px;border-radius:10px;cursor:pointer}
+#subnav button:hover,#subnav [aria-pressed=true] {background:var(--surface-2);color:var(--text);border-color:var(--border)}
+#subnav [aria-pressed=true] {color:var(--accent)}
+.welcome {padding:clamp(32px,6vw,82px);background:radial-gradient(ellipse at right top,color-mix(in srgb,var(--accent) 17%,transparent),transparent 65%),var(--surface)}
+.welcome h1 {font-size:clamp(26px,3vw,44px);letter-spacing:-.04em;margin:22px 0 6px}
+.welcome p,#review p {color:var(--muted)}
+.welcome button {margin-top:24px;padding:14px 24px}
+#review .card {margin:12px 0}

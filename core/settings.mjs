@@ -20,12 +20,6 @@ export const DEFAULT_SETTINGS = {
   deleteMode: 'trash', // 'trash' (güvenli çöp kutusu) | 'permanent'
   dryRunMode: false,
   whitelist: [],
-  scheduler: {
-    enabled: false,
-    hour: 3,
-    minute: 0,
-    safeOnly: true,
-  },
 };
 
 export function getConfigDir() {
@@ -88,9 +82,6 @@ export function sanitizeSettings(input = {}) {
       current.customColors.sidebarTint = input.customColors.sidebarTint;
     }
   }
-  if (input.deleteMode === 'trash' || input.deleteMode === 'permanent') {
-    current.deleteMode = input.deleteMode;
-  }
   current.dryRunMode = Boolean(input.dryRunMode);
 
   if (Array.isArray(input.whitelist)) {
@@ -103,14 +94,6 @@ export function sanitizeSettings(input = {}) {
     current.whitelist = Array.from(uniq).slice(0, 100);
   }
 
-  if (input.scheduler && typeof input.scheduler === 'object') {
-    current.scheduler.enabled = Boolean(input.scheduler.enabled);
-    const h = Number(input.scheduler.hour);
-    const m = Number(input.scheduler.minute);
-    current.scheduler.hour = Number.isInteger(h) && h >= 0 && h <= 23 ? h : 3;
-    current.scheduler.minute = Number.isInteger(m) && m >= 0 && m <= 59 ? m : 0;
-    current.scheduler.safeOnly = input.scheduler.safeOnly !== false;
-  }
 
   return current;
 }
@@ -123,10 +106,6 @@ export function saveSettings(partial) {
     customColors: {
       ...existing.customColors,
       ...(partial?.customColors || {}),
-    },
-    scheduler: {
-      ...existing.scheduler,
-      ...(partial?.scheduler || {}),
     },
   });
   const dir = getConfigDir();

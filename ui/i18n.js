@@ -14,7 +14,6 @@ export const I18N = {
       junk: 'Sistem Önbelleği',
       creative: 'Kurgu & Render',
       clutter: 'İndirme & Arşiv',
-      mail: 'E-Posta Ekleri',
       trash: 'Çöp Kutusu',
       groupOptimize: 'Koruma & Performans',
       security: 'Güvenlik Kalkanı',
@@ -29,7 +28,6 @@ export const I18N = {
       energy: 'Enerji Etkisi', studio: 'Proje ve Arşiv', history: 'Temizlik Geçmişi',
       large: 'Büyük & Kopya Dosyalar',
       drives: 'Diskler & Bulut',
-      shredder: 'Dosya Öğütücü',
       settings: 'Ayarlar & Renkler',
     },
     actions: {
@@ -45,14 +43,12 @@ export const I18N = {
       checkUpdates: 'Güncelleme Kontrol Et',
       reveal: 'Göster',
       addCollector: 'Sepete Ekle',
-      shredNow: 'Kalıcı Olarak Öğüt',
     },
     badges: {
       dryRun: 'Simülasyon Modu Aktif (Dosya Silinmez)',
       trashMode: 'Güvenli Kip: Çöp Kutusu',
       permMode: 'Kalıcı Silme Kipi',
     },
-    shredWarning: 'SSD / NVMe Uyarı Notu: Modern katı hal disklerinde (SSD/NVMe) wear-leveling nedeniyle tek dosya üzerine sıfır yazmak tüm fiziksel hücreleri garanti etmez. Hassas veriler için tam disk şifreleme (FileVault / BitLocker) kullanmanız önerilir.',
   },
   en: {
     appName: 'Clean My OER',
@@ -64,7 +60,6 @@ export const I18N = {
       junk: 'System Caches',
       creative: 'Video & Render Cache',
       clutter: 'Downloads & Archives',
-      mail: 'Mail Attachments',
       trash: 'Trash Bins',
       groupOptimize: 'Protection & Speed',
       security: 'Security Shields',
@@ -79,7 +74,6 @@ export const I18N = {
       energy: 'Enerji Etkisi', energy: 'Energy Impact', studio: 'Projects & Archive', history: 'Cleanup History',
       large: 'Large & Duplicate Files',
       drives: 'Drives & Cloud',
-      shredder: 'File Shredder',
       settings: 'Settings & Colors',
     },
     actions: {
@@ -95,13 +89,11 @@ export const I18N = {
       checkUpdates: 'Check for Updates',
       reveal: 'Reveal',
       addCollector: 'Add to Collector',
-      shredNow: 'Shred Permanently',
     },
     badges: {
       dryRun: 'Dry-Run Mode Active (No Files Deleted)',
       trashMode: 'Safe Mode: Move to Trash',
       permMode: 'Permanent Delete Mode',
     },
-    shredWarning: 'SSD / NVMe Notice: On modern SSD/NVMe drives with wear-leveling, overwriting a single file cannot guarantee physical erasure of all flash blocks. Full-disk encryption (FileVault / BitLocker) is strongly recommended for sensitive data.',
   },
 };

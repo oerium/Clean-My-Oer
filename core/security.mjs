@@ -102,6 +102,7 @@ export function sanitizeFileName(name) {
 const PROTECTED_EXTENSIONS = new Set([
   '.prproj', '.aep', '.aepx', '.drp', '.fcpxml', '.fcpbundle',
   '.psd', '.psb', '.ai', '.indd', '.fig', '.blend', '.c4d', '.lrcat',
+  '.cube', '.look', '.ffx', '.prfpset', '.mogrt', '.aex', '.plugin', '.safetensors', '.gguf', '.onnx', '.ckpt', '.model', '.license',
   '.kdbx', '.keychain', '.keychain-db', '.pem', '.p12',
 ]);
 
@@ -165,6 +166,7 @@ export function isPathProtectedForDeletion(targetPath, userWhitelist = [], _foll
   }
 
   // 2. Korunan sistem/kullanıcı kökleri (tam eşleşme)
+  if (/(^|[\\/])(Mail Downloads|com.apple.mail|com.readdle.smartemail-Mac|RoamCache|Auto-Save|Adobe Premiere Pro Auto-Save|Adobe After Effects Auto-Save|Proxies|LUTs|Models)([\\/]|$)/i.test(resolved)) return { protected:true, reason:'Posta, proje veya model verisi korunuyor' };
   const protectedRoots = getProtectedRoots();
   for (const root of protectedRoots) {
     const normRoot = process.platform === 'win32' ? root.toLowerCase() : root;
@@ -290,7 +292,7 @@ export async function findProtectedInside(dirPath, userWhitelist = [], options =
     try {
       entries = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch {
-      continue;
+      return {protected:false,incomplete:true};
     }
     for (const e of entries) {
       seen += 1;
@@ -298,6 +300,8 @@ export async function findProtectedInside(dirPath, userWhitelist = [], options =
       const full = path.join(dir, e.name);
       if (e.isSymbolicLink()) continue; // bağın kendisi silinir, hedefi asla takip edilmez
       if (e.isDirectory()) {
+        const check = isPathProtectedForDeletion(full,userWhitelist);
+        if(check.protected)return check;
         stack.push(full);
         continue;
       }

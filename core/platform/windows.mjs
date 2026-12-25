@@ -599,9 +599,6 @@ export function getScanTargets() {
       { id: 'lightroom_cache', name: 'Adobe Lightroom Önbelleği', path: path.join(localAppData, 'Adobe', 'Lightroom', 'Caches'), safe: true, vendor: 'adobe' },
       { id: 'capcut_cache', name: 'CapCut Önbellek', path: path.join(localAppData, 'CapCut', 'User Data', 'Cache'), safe: true },
     ],
-    mail: [
-      { id: 'outlook_cache', name: 'Outlook Geçici Önbellek', path: path.join(localAppData, 'Microsoft', 'Outlook', 'RoamCache'), safe: true },
-    ],
     privacy: [
       { id: 'recent_docs', name: 'Son Kullanılan Dosyalar', path: path.join(appData, 'Microsoft', 'Windows', 'Recent'), safe: false },
     ],

@@ -473,8 +473,6 @@ export function getScanTargets() {
   const home = os.homedir();
   return {
     junk: [
-      { id: 'user_caches', name: 'Kullanıcı Uygulama Önbellekleri', path: path.join(home, 'Library', 'Caches'), safe: true },
-      { id: 'user_logs', name: 'Kullanıcı Uygulama Günlükleri (Logs)', path: path.join(home, 'Library', 'Logs'), safe: true },
       { id: 'chrome_cache', name: 'Google Chrome Önbelleği', path: path.join(home, 'Library', 'Caches', 'Google', 'Chrome'), safe: true },
       { id: 'safari_cache', name: 'Safari Web Önbelleği', path: path.join(home, 'Library', 'Caches', 'com.apple.Safari'), safe: true },
       { id: 'npm_cache', name: 'npm Paket Önbelleği', path: path.join(home, '.npm', '_cacache'), safe: true },
@@ -498,10 +496,6 @@ export function getScanTargets() {
       { id: 'bridge_cache', name: 'Adobe Bridge Önbelleği', path: path.join(home, 'Library', 'Caches', 'Adobe', 'Bridge'), safe: true, vendor: 'adobe' },
       { id: 'capcut_cache', name: 'CapCut Önbellek & Render', path: path.join(home, 'Movies', 'CapCut', 'User Data', 'Cache'), safe: true },
       { id: 'davinci_cache', name: 'DaVinci Resolve Önbellek', path: path.join(home, 'Movies', 'CacheClip'), safe: true },
-    ],
-    mail: [
-      { id: 'apple_mail_dl', name: 'Apple Mail İndirilen Ekler', path: path.join(home, 'Library', 'Containers', 'com.apple.mail', 'Data', 'Library', 'Mail Downloads'), safe: true },
-      { id: 'spark_attach', name: 'Spark E-Posta Önbelleği', path: path.join(home, 'Library', 'Caches', 'com.readdle.smartemail-Mac'), safe: true },
     ],
     privacy: [
       { id: 'recent_items', name: 'Son Kullanılan Belgeler', path: path.join(home, 'Library', 'Application Support', 'com.apple.sharedfilelist'), safe: false },

@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { dispatchApi, getBusyState, startScheduler } from '../core/server.mjs';
+import { dispatchApi, getBusyState } from '../core/server.mjs';
 import { writeLog } from '../core/logger.mjs';
 
 
@@ -304,7 +304,6 @@ if (!app.requestSingleInstanceLock()) {
     }
     writeLog('INFO', 'Clean My OER Electron başlatıldı', { version: app.getVersion(), platform: process.platform });
     createWindow();
-    startScheduler({ isBusy: () => getBusyState().busy });
     setTimeout(() => { checkAndStageUpdate(); }, 20000);
     updateCheckTimer = setInterval(() => { checkAndStageUpdate(); }, 3 * 60 * 60 * 1000);
 

@@ -1,3 +1,4 @@
+import {icon,overview} from './overview.js';
 /**
  * Clean My OER — Arayüz Denetleyicisi
  * - Hem Electron IPC (Windows/macOS) hem 127.0.0.1 HTTP köprüsüyle (Native Swift) uyumludur.
@@ -15,7 +16,6 @@ const state = {
   settings: null,
   currentView: 'smart',
   collector: [],
-  shredQueue: [],
   smartData: null,
   updateInfo: { hasUpdate: false, updateAvailable: false },
 };
@@ -301,117 +301,25 @@ function applyI18nLabels() {
 
 /* ======================== MODÜL GÖRÜNÜMLERİ ======================== */
 
-async function loadSmartCare() {
+async function loadSmartCare(scan=false) {
   const root = document.getElementById('view-root');
-  renderLoading(root, 'Sistem sağlığı ve temizlenebilir alanlar analiz ediliyor...');
-  try {
-    const data = await api('GET /api/scan/smart');
-    state.smartData = data;
-    const score = data.healthScore || 80;
-    const circ = 2 * Math.PI * 56;
-    const dashOffset = circ * (1 - score / 100);
-
-    root.innerHTML = `
-      <div class="hero-card">
-        <div class="score-ring-wrap">
-          <svg width="138" height="138" viewBox="0 0 138 138">
-            <circle cx="69" cy="69" r="56" fill="none" stroke="var(--surface-2)" stroke-width="11"/>
-            <circle cx="69" cy="69" r="56" fill="none" stroke="var(--accent)" stroke-width="11"
-              stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${dashOffset}"
-              transform="rotate(-90 69 69)"/>
-          </svg>
-          <div class="score-ring-label">
-            <span class="score-num">${score}</span>
-            <span class="score-cap">Sağlık Skoru</span>
-          </div>
-        </div>
-        <div>
-          <h2 style="margin:0 0 6px 0;font-size:21px;">Akıllı Bakım Özeti</h2>
-          <p style="margin:0;color:var(--muted);">
-            <strong>${formatBytes(data.cleanableBytes)}</strong> güvenli temizlenebilir alan tespit edildi.
-            ${state.settings?.dryRunMode ? 'Simülasyon Modu açık olduğu için hiçbir dosya silinmez.' : 'Varsayılan olarak öğeler geri alınabilir Çöp Kutusuna taşınır.'}
-          </p>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:8px;">
-          <button class="btn btn-primary" id="btn-smart-clean" ${data.safeCandidatePaths.length === 0 ? 'disabled' : ''}>
-            ✦ ${escapeHtml(t('actions.smartClean'))}
-          </button>
-          <button class="btn" id="btn-smart-rescan">↻ ${escapeHtml(t('actions.rescan'))}</button>
-        </div>
-      </div>
-
-      <div class="grid-4">
-        <div class="card card-interactive" data-goto="spacelens" title="Alan Merceğini aç">
-          <div class="card-title">Disk Kullanımı</div>
-          <div class="metric-big">${data.stats.diskPercent}%</div>
-          <div class="metric-sub">${formatBytes(data.stats.diskFree)} boş alan · Alan Merceği →</div>
-          <div class="progress-track"><div class="progress-fill" style="width:${data.stats.diskPercent}%"></div></div>
-        </div>
-        <div class="card card-interactive" data-goto="energy" title="Enerji ve CPU yükünü gör">
-          <div class="card-title">Bellek (RAM)</div>
-          <div class="metric-big">${data.stats.memPercent}%</div>
-          <div class="metric-sub">${formatBytes(data.stats.memUsed)} / ${formatBytes(data.stats.memTotal)}</div>
-          <div class="progress-track"><div class="progress-fill" style="width:${data.stats.memPercent}%"></div></div>
-        </div>
-        <div class="card card-interactive" data-goto="creative" title="Kurgu ve Adobe önbelleklerini aç">
-          <div class="card-title">Sistem &amp; Kurgu Önbelleği</div>
-          <div class="metric-big">${formatBytes(data.pillars.junk.totalBytes + data.pillars.creative.totalBytes)}</div>
-          <div class="metric-sub">${data.pillars.junk.count + data.pillars.creative.count} aktif önbellek grubu →</div>
-        </div>
-        <div class="card card-interactive" data-goto="security" title="Güvenlik Kalkanını aç">
-          <div class="card-title">Güvenlik Kalkanı</div>
-          <div class="metric-big">${data.pillars.security.score}/100</div>
-          <div class="metric-sub">${data.pillars.security.threatCount === 0 ? 'Şüpheli tehdit yok' : `${data.pillars.security.threatCount} şüpheli öğe`}</div>
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-title">Hızlı Modüller</div>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
-            <button class="btn btn-sm" data-goto="creative">▶ Adobe &amp; Kurgu (${formatBytes(data.pillars.creative.totalBytes)})</button>
-            <button class="btn btn-sm" data-goto="apps">◰ Uygulama &amp; Cache Boyutları</button>
-            <button class="btn btn-sm" data-goto="clutter">◫ İndirme &amp; Arşiv (${formatBytes(data.pillars.clutter.totalBytes)})</button>
-            <button class="btn btn-sm" data-goto="spacelens">◎ Alan Merceği (Sunburst)</button>
-            <button class="btn btn-sm" data-goto="large">❐ Büyük &amp; Kopya Dosyalar</button>
-            <button class="btn btn-sm" data-goto="settings">◐ Renk Stüdyosu</button>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-title">Sistem Bilgisi</div>
-          <div style="font-size:13px;color:var(--muted);line-height:1.8;">
-            İşletim Sistemi: <strong style="color:var(--text);">${escapeHtml(data.stats.osName)}</strong> (${escapeHtml(data.stats.arch)})<br/>
-            İşlemci: <strong style="color:var(--text);">${escapeHtml(data.stats.cpuModel)}</strong> (${data.stats.cpuCores} çekirdek)<br/>
-            Korunan Klasör (Whitelist): <strong style="color:var(--text);">${state.settings?.whitelist?.length || 0}</strong> kayıt
-          </div>
-        </div>
-      </div>
-    `;
-
-    root.querySelector('#btn-smart-rescan')?.addEventListener('click', loadSmartCare);
-    root.querySelector('#btn-smart-clean')?.addEventListener('click', () => {
-      openConfirmModal({
-        title: 'Akıllı Temizlik Onayı',
-        description: `${data.safeCandidatePaths.length} güvenli önbellek ve yarım indirme öğesi işlenecek.`,
-        items: data.safeCandidatePaths,
-        onConfirm: async () => {
-          const res = await api('POST /api/clean', { paths: data.safeCandidatePaths.map((x) => x.path) });
-          if (!res.dryRun && res.cleanedCount === 0 && res.skippedCount > 0) {
-            showToast(`Temizlenemedi (${res.skippedCount} atlandı): ${res.skipped?.[0]?.reason || 'Dosya kullanımda'}`, 'warn');
-          } else {
-            const skipNote = res.skippedCount > 0 ? ` (${res.skippedCount} kilitli öğe atlandı)` : '';
-            showToast(
-              res.dryRun
-                ? `Simülasyon: ${res.cleanedCount} öğe (${formatBytes(res.freedBytes)}) temizlenebilirdi.`
-                : `${res.cleanedCount} öğe temizlendi (${formatBytes(res.freedBytes)} açıldı)${skipNote}.`
-            );
-          }
-          await loadSmartCare();
-        },
-      });
-    });
-  } catch (err) {
-    renderLoadError(root, err.message, loadSmartCare);
+  const en = state.settings?.language === 'en';
+  const render = (stats,data) => {
+    if (!root.isConnected) return;
+    root.innerHTML = overview(stats,data,en,formatBytes);
+    root.querySelector('[data-scan]').onclick = () => loadSmartCare(true);
+  };
+  if (scan) {
+    renderLoading(root,en?'Scanning your Mac…':'Mac taranıyor…');
+    try {
+      const result = await api('GET /api/scan/smart');
+      if (!root.isConnected) return;
+      state.smartData=result;
+      render(result.stats,result);
+    } catch (err) {renderLoadError(root,err.message,()=>loadSmartCare(true));}
+  } else {
+    try {render(await api('GET /api/stats'));}
+    catch {render(null);}
   }
 }
 
@@ -460,7 +368,7 @@ async function loadCategoryView(category, title, desc) {
               <div class="cat-entry" data-name="${escapeHtml((it.name + ' ' + it.path).toLowerCase())}" data-safe="${it.safe && !it.protected ? '1' : '0'}">
                 <label class="item-row">
                   <div class="item-left">
-                    <input type="checkbox" class="cat-check" data-path="${escapeHtml(it.path)}" data-bytes="${it.bytes}" ${it.safe && !it.protected ? 'checked' : ''} ${it.protected ? 'disabled' : ''} />
+                    <input type="checkbox" class="cat-check" data-path="${escapeHtml(it.path)}" data-bytes="${it.bytes}" ${it.protected ? 'disabled' : ''} />
                     <div style="min-width:0;">
                       <div class="item-name">${escapeHtml(it.name)} ${it.protected ? '<span class="pill">Korunuyor</span>' : ''}</div>
                       <div class="item-path">${escapeHtml(it.path)} (${it.fileCount} dosya)</div>
@@ -658,11 +566,10 @@ async function loadTrash() {
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           ${needsFda ? '<button class="btn" id="btn-open-fda">Tam Disk Erişimi Ver</button>' : ''}
           <button class="btn" id="btn-trash-rescan">↻ Yenile</button>
-          <button class="btn btn-danger" id="btn-empty-trash">⌫ ${escapeHtml(t('actions.emptyTrash'))}</button>
         </div>
       </div>
       ${needsFda && (data.items || []).length === 0
-        ? '<div class="card" style="margin-bottom:12px;border-color:var(--accent);font-size:13px;color:var(--muted);">macOS gizlilik koruması nedeniyle ~/.Trash doğrudan okunamadı. <strong>Tam Disk Erişimi Ver</strong> butonuna tıklayıp uygulamayı etkinleştirin veya doğrudan <strong>Çöp Kutusunu Boşalt</strong> butonunu kullanın.</div>'
+        ? '<div class="card" style="margin-bottom:12px;border-color:var(--accent);font-size:13px;color:var(--muted);">macOS gizlilik koruması nedeniyle ~/.Trash doğrudan okunamadı. <strong>Tam Disk Erişimi Ver</strong> butonuna tıklayıp uygulamayı etkinleştirin.</div>'
         : ''}
       <div class="item-list">
         ${(data.items || []).length === 0
@@ -684,19 +591,6 @@ async function loadTrash() {
     root.querySelector('#btn-open-fda')?.addEventListener('click', async () => {
       const res = await api('POST /api/permissions/fda');
       showToast(res.message || 'Sistem Ayarları açıldı.');
-    });
-    root.querySelector('#btn-empty-trash')?.addEventListener('click', () => {
-      openConfirmModal({
-        title: 'Çöp Kutusunu Boşalt',
-        description: 'Çöp Kutusundaki tüm öğeler kalıcı olarak silinecek.',
-        items: data.items || [],
-        confirmLabel: 'Çöp Kutusunu Boşalt',
-        onConfirm: async () => {
-          const res = await api('POST /api/trash/empty');
-          showToast(res.message || res.error || 'İşlem tamamlandı', res.ok ? 'info' : 'warn');
-          await loadTrash();
-        },
-      });
     });
   } catch (err) {
     renderLoadError(root, err.message, loadTrash);
@@ -839,7 +733,7 @@ async function loadApps(tab = 'installed') {
         <div class="card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
           <div>
             <h2 style="margin:0 0 4px 0;font-size:18px;">Uygulama Kaldırıcı &amp; Silinmiş Uygulama Atıkları</h2>
-            <div style="color:var(--muted);font-size:13px;">Kurulu uygulama eşleşmesi bulunamayan adaylar. Silmeden önce konum ve tarihi inceleyin. <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong> (${items.length} öğe)</div>
+            <div style="color:var(--muted);font-size:13px;">Adı kurulu bir uygulamayla eşleşmeyen adaylar. Yalnızca uygulama kimliği biçimindeki önbellekler seçilebilir. <strong style="color:var(--accent);">${formatBytes(data.totalBytes)}</strong> (${items.length} öğe)</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-sm" id="tab-installed">Kurulu Uygulamalar</button>
@@ -853,7 +747,7 @@ async function loadApps(tab = 'installed') {
             : items.map((it) => `
                 <label class="item-row">
                   <div class="item-left">
-                    <input type="checkbox" class="leftover-check" data-path="${escapeHtml(it.path)}" data-bytes="${it.bytes}" />
+                    <input type="checkbox" class="leftover-check" ${it.location==="Caches" && it.name.split('.').length>=3?"":"disabled"} data-path="${escapeHtml(it.path)}" data-bytes="${it.bytes}" />
                     <div style="min-width:0;">
                       <div class="item-name">${escapeHtml(it.name)} <span class="pill">${escapeHtml(it.location)}</span> · ${new Date(it.modifiedAt).toLocaleDateString()}</div>
                       <div class="item-path">${escapeHtml(it.path)}</div>
@@ -880,7 +774,7 @@ async function loadApps(tab = 'installed') {
           onConfirm: async () => {
             const res = await api('POST /api/clean', { paths: checked.map((c) => c.path), mode: 'trash' });
             const skipMsg = res.skippedCount > 0 ? ` (${res.skippedCount} kilitli öğe atlandı)` : '';
-            showToast(`${res.cleanedCount} atık temizlendi — ${formatBytes(res.freedBytes)} açıldı${skipMsg}.`);
+            showToast(`${res.cleanedCount} atık temizlendi — ${formatBytes(res.freedBytes)} Çöp Kutusuna taşındı${skipMsg}.`);
             await loadApps('leftovers');
           },
         });
@@ -1380,74 +1274,6 @@ async function loadDrives() {
   }
 }
 
-function loadShredder() {
-  const root = document.getElementById('view-root');
-  root.innerHTML = `
-    <div class="ssd-warning-banner" id="shred-ssd-warning">
-      <strong>⚠ ${escapeHtml(t('shredWarning'))}</strong>
-    </div>
-    <div class="card">
-      <h2 style="margin:0 0 8px 0;font-size:18px;">Dosya Öğütücü (Shredder)</h2>
-      <p style="color:var(--muted);font-size:13px;margin:0 0 14px 0;">
-        Öğütülecek dosya veya klasör yolunu ekleyin. İşlem öncesi tam yol önizleme onayı istenir.
-      </p>
-      <div style="display:flex;gap:8px;margin-bottom:14px;">
-        <input id="shred-path-input" type="text" placeholder="Tam dosya/klasör yolu yapıştırın..." style="flex:1;padding:9px 12px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
-        <button class="btn" id="btn-shred-add">Listeye Ekle</button>
-        ${nativeBridge() ? '<button class="btn" id="btn-shred-pick">Dosya Seç</button>' : ''}
-      </div>
-      <div class="item-list" id="shred-list">
-        ${state.shredQueue.length === 0
-          ? '<div style="color:var(--muted);font-size:13px;">Henüz dosya eklenmedi.</div>'
-          : state.shredQueue.map((p, i) => `
-              <div class="item-row">
-                <div class="item-path">${escapeHtml(p)}</div>
-                <button class="btn btn-sm shred-rm" data-idx="${i}">Çıkar</button>
-              </div>
-            `).join('')}
-      </div>
-      <div style="margin-top:16px;display:flex;justify-content:flex-end;">
-        <button class="btn btn-danger" id="btn-exec-shred" ${state.shredQueue.length === 0 ? 'disabled' : ''}>⊘ ${escapeHtml(t('actions.shredNow'))}</button>
-      </div>
-    </div>
-  `;
-
-  root.querySelector('#btn-shred-add')?.addEventListener('click', () => {
-    const inp = root.querySelector('#shred-path-input');
-    const val = inp.value.trim();
-    if (val && !state.shredQueue.includes(val)) {
-      state.shredQueue.push(val);
-      loadShredder();
-    }
-  });
-  root.querySelector('#btn-shred-pick')?.addEventListener('click', async () => {
-    const picked = await nativeBridge()?.pickFiles();
-    for (const p of picked || []) {
-      if (!state.shredQueue.includes(p)) state.shredQueue.push(p);
-    }
-    loadShredder();
-  });
-  root.querySelectorAll('.shred-rm').forEach((b) => {
-    b.addEventListener('click', () => {
-      state.shredQueue.splice(Number(b.dataset.idx), 1);
-      loadShredder();
-    });
-  });
-  root.querySelector('#btn-exec-shred')?.addEventListener('click', () => {
-    openConfirmModal({
-      title: 'Kalıcı Dosya Öğütme Onayı',
-      description: 'Seçili öğelerin üzerine sıfır yazılıp kalıcı olarak silinecektir. Bu işlem geri alınamaz.',
-      items: state.shredQueue.map((p) => ({ path: p, bytes: 0 })),
-      confirmLabel: 'Kalıcı Olarak Öğüt',
-      onConfirm: async () => {
-        const res = await api('POST /api/shred', { paths: state.shredQueue });
-        state.shredQueue = [];
-        showToast(`${res.shreddedCount} öğe öğütüldü, ${res.skippedCount} atlandı.`);
-        loadShredder();
-      },
-    });
-  });
-}
 
 async function loadSettingsView() {
   const root = document.getElementById('view-root');
@@ -1506,21 +1332,13 @@ async function loadSettingsView() {
           </label>
           <label style="display:flex;justify-content:space-between;align-items:center;">
             <span>Silme Yöntemi</span>
-            <select id="sel-delmode" style="padding:6px 10px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
+            <select disabled id="sel-delmode" style="padding:6px 10px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
               <option value="trash" ${s.deleteMode === 'trash' ? 'selected' : ''}>Çöp Kutusuna Taşı (Önerilen)</option>
-              <option value="permanent" ${s.deleteMode === 'permanent' ? 'selected' : ''}>Doğrudan Kalıcı Sil</option>
             </select>
           </label>
           <label style="display:flex;align-items:center;gap:8px;">
             <input type="checkbox" id="chk-dryrun" ${s.dryRunMode ? 'checked' : ''} />
             <span><strong>Simülasyon (Dry-Run) Modu</strong> — Test amaçlı hiçbir dosyayı silmez</span>
-          </label>
-          <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <input type="checkbox" id="chk-scheduler" ${s.scheduler?.enabled ? 'checked' : ''} />
-            <span><strong>Günlük Otomatik Güvenli Temizlik</strong> — yalnızca güvenli önbellekler Çöp Kutusuna taşınır, saat:</span>
-            <select id="sel-scheduler-hour" style="padding:4px 8px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
-              ${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${(s.scheduler?.hour ?? 3) === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}
-            </select>
           </label>
         </div>
       </div>
@@ -1548,7 +1366,7 @@ async function loadSettingsView() {
     <div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
       <div>
         <div style="font-weight:700;">Clean My OER v${escapeHtml(state.meta.version)} (Build ${escapeHtml(state.meta.build)})</div>
-        <div style="font-size:12.5px;color:var(--muted);" id="update-status-text">Güncellemeler arka planda otomatik indirilir, doğrulanır ve uygulama boştayken kurulur.</div>
+        <div style="font-size:12.5px;color:var(--muted);" id="update-status-text">${state.meta.isolated?'Mac25 denemesinde canlı güncelleme kapalı.':'Güncellemeler uygulama boştayken kurulur.'}</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         ${state.meta.platform === 'macos' ? '<button class="btn" id="btn-settings-fda">Tam Disk Erişimi</button>' : ''}
@@ -1628,14 +1446,6 @@ async function loadSettingsView() {
     applyI18nLabels();
   });
 
-  const saveScheduler = async () => {
-    const enabled = root.querySelector('#chk-scheduler')?.checked || false;
-    const hour = Number(root.querySelector('#sel-scheduler-hour')?.value || 3);
-    state.settings = await api('POST /api/settings', { scheduler: { enabled, hour, minute: 0, safeOnly: true } });
-    showToast(enabled ? `Her gün ${String(hour).padStart(2, '0')}:00'da güvenli temizlik yapılacak.` : 'Otomatik temizlik kapatıldı.');
-  };
-  root.querySelector('#chk-scheduler')?.addEventListener('change', saveScheduler);
-  root.querySelector('#sel-scheduler-hour')?.addEventListener('change', saveScheduler);
 
   root.querySelector('#chk-dryrun')?.addEventListener('change', async (e) => {
     state.settings = await api('POST /api/settings', { dryRunMode: e.target.checked });
@@ -1729,12 +1539,47 @@ function bindRevealButtons(root) {
 
 /* ======================== NAVİGASYON & BAŞLATMA ======================== */
 
+const sections = [
+  ['◫','Genel Bakış','Overview',['smart','history','security','energy']],
+  ['✦','Temizlik','Cleanup',['junk','creative','ai','trash','privacy','maintenance']],
+  ['◎','Dosyalar','Files',['spacelens','large','photos','clutter','drives']],
+  ['◰','Uygulamalar','Applications',['apps','leftovers','startup','extensions']],
+  ['▷','Kurgu & Render','Editing & Render',['studio','preflight']]
+];
 function setActiveNav(view) {
   state.currentView = view;
-  document.querySelectorAll('.nav-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.view === view);
-  });
-  document.getElementById('topbar-title').textContent = t(`nav.${view}`);
+  document.querySelector('.main-area').classList.toggle('is-overview', view==='smart');
+  const en = state.settings?.language === 'en';
+  const group = sections.find(x=>x[3].includes(view));
+  const labels = en ? {smart:'Overview',ai:'AI caches',photos:'Similar photos',preflight:'Disk check',studio:'Projects',creative:'Adobe & video'} :
+    {smart:'Özet',ai:'AI önbellekleri',photos:'Benzer fotoğraflar',preflight:'Disk kontrolü',studio:'Projeler',creative:'Adobe ve video',junk:'Sistem',trash:'Çöp Kutusu',large:'Kopyalar',clutter:'İndirilenler',leftovers:'Kalıntılar',spacelens:'Alan Merceği',energy:'CPU'};
+  document.getElementById('sections').innerHTML = sections.map((row,i)=>
+    '<button class="nav-btn '+(row===group?'active':'')+'" data-view="'+row[3][0]+'"><span class="nav-icon">'+icon(i)+'</span>'+row[en?2:1]+'</button>').join('');
+  document.querySelector('[data-view="settings"]').classList.toggle('active',view==='settings');
+  document.getElementById('subnav').innerHTML = (group?.[3]||[]).map(key=>
+    '<button data-goto="'+key+'" aria-pressed="'+(view===key)+'">'+escapeHtml(labels[key]||t('nav.'+key))+'</button>').join('');
+  document.getElementById('topbar-title').textContent = group?.[en?2:1] || t('nav.settings');
+}
+
+async function inspectTools(view) {
+  const root=document.getElementById('view-root');
+  const titles={ai:'Yapay zekâ önbellekleri',preflight:'Kurgu öncesi disk kontrolü',photos:'Benzer fotoğraflar'};
+  const notes={ai:'Yalnızca yerel geçici dosya boyutları ölçülür. Model ve üretim dosyaları seçilmez.',preflight:'Kaynak ve çıktı klasörlerini sırayla seçerek boş alanı karşılaştırın.',photos:'Bir klasördeki ilk 120 JPEG ve PNG karşılaştırılır. Birebir kopyalar ayrı tutulur. Dosyalar değişmez.'};
+  root.innerHTML='<div class="card"><h2>'+titles[view]+'</h2><p>'+notes[view]+'</p><button class="btn btn-primary">'+(view==='ai'?'Analiz et':'Klasör seç')+'</button></div><div id="review"></div>';
+  const button=root.querySelector('button'), out=root.querySelector('#review');
+  button.onclick=async()=>{
+    button.disabled=true;
+    try {
+      const dir=view==='ai'?'':await nativeBridge()?.pickDirectory();
+      if(view!=='ai'&&!dir)return;
+      button.textContent='İnceleniyor…';
+      const result=await api('POST /api/review',{view,dir});
+      if(view!=='preflight')out.replaceChildren();
+      const item=x=>'<div style="min-width:0;overflow-wrap:anywhere">'+(x.image?'<img style="width:100%;height:190px;object-fit:contain" src="data:image/jpeg;base64,'+escapeHtml(x.image)+'">':'')+'<p>'+escapeHtml(x.name)+'</p><strong>'+formatBytes(x.bytes)+(view==='preflight'?' boş':'')+'</strong></div>';
+      out.insertAdjacentHTML('afterbegin','<p>'+escapeHtml(result.note)+'</p>'+result.rows.map(row=>'<div class="card grid-2">'+row.map(item).join('')+'</div>').join(''));
+    }catch(e){showToast(e.message,'warn')}
+    finally{button.disabled=false;button.textContent=view==='ai'?'Analiz et':'Klasör seç'}
+  };
 }
 
 /**
@@ -1753,10 +1598,10 @@ async function switchView(view) {
   setActiveNav(view);
   resetViewRoot();
   switch (view) {
+    case 'ai': case 'photos': case 'preflight': return inspectTools(view);
     case 'smart': return loadSmartCare();
     case 'junk': return loadCategoryView('junk', 'Sistem Önbellekleri', 'Tarayıcı, geliştirici ve uygulama önbellekleri (şifreler ve oturumlar korunur)');
     case 'creative': return loadCategoryView('creative', 'Kurgu & Render Kalıntıları', 'Adobe Media Cache, Peak Files, After Effects, CapCut ve DaVinci önbellekleri (.prproj/.aep korunur)');
-    case 'mail': return loadCategoryView('mail', 'E-Posta Ekleri', 'Yerel e-posta istemcilerinde biriken geçici ek kopyaları');
     case 'privacy': return loadCategoryView('privacy', 'Gizlilik İzleri', 'Son kullanılan belge listeleri ve komut satırı geçmişi');
     case 'clutter': return loadClutter();
     case 'trash': return loadTrash();
@@ -1792,7 +1637,6 @@ async function switchView(view) {
     }
     case 'large': return loadLargeAndDuplicates();
     case 'drives': return loadDrives();
-    case 'shredder': return loadShredder();
     case 'settings': return loadSettingsView();
     default: return loadSmartCare();
   }

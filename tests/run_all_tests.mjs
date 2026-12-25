@@ -19,7 +19,7 @@ import {
   resolveSafeStaticPath,
   sanitizeFileName,
 } from '../core/security.mjs';
-import { cleanPaths, shredPaths } from '../core/cleaner.mjs';
+import { cleanPaths } from '../core/cleaner.mjs';
 import { scanLargeAndDuplicates, scanSpaceLens } from '../core/scanners.mjs';
 import { createRequestHandler } from '../core/server.mjs';
 import { loadSettings, saveSettings } from '../core/settings.mjs';
@@ -205,19 +205,14 @@ try {
     assert.equal(fs.existsSync(f), true, 'Dry-run sırasında dosya silinmemeli');
   });
 
-  await runTest('Gerçek temizleme ve Shredder sandbox dosyalarını güvenle siliyor', async () => {
+  await runTest('Gerçek temizleme sandbox dosyalarını güvenle siliyor', async () => {
     const f1 = path.join(sandboxDir, 'clean_me.tmp');
-    const f2 = path.join(sandboxDir, 'shred_me.tmp');
     await fsp.writeFile(f1, Buffer.alloc(8192, 66));
-    await fsp.writeFile(f2, Buffer.alloc(8192, 67));
 
     const cRes = await cleanPaths([f1], { dryRun: false, mode: 'permanent' });
     assert.equal(cRes.cleanedCount, 1);
     assert.equal(fs.existsSync(f1), false);
 
-    const sRes = await shredPaths([f2], { dryRun: false });
-    assert.equal(sRes.shreddedCount, 1);
-    assert.equal(fs.existsSync(f2), false);
   });
 
   if (process.platform === 'win32') {
@@ -447,8 +442,6 @@ console.log('\n=== 5. v3.1 VERİ KAYBI, GÜNCELLEYİCİ & EŞLEŞME REGRESYON TE
     const c = await cleanPaths([path.join(regDir, 'Projeler')], { dryRun: false, mode: 'permanent' });
     assert.equal(c.cleanedCount, 0);
     assert.equal(fs.existsSync(path.join(proj, 'kurgu.prproj')), true);
-    const s2 = await shredPaths([path.join(regDir, 'Projeler')], { dryRun: false });
-    assert.equal(s2.shreddedCount, 0);
     assert.equal(fs.existsSync(path.join(proj, 'kurgu.prproj')), true);
   });
 
