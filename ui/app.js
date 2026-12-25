@@ -6,7 +6,7 @@ import {icon,overview} from './overview.js';
  * - 6 tasarım teması + Canlı Renk Stüdyosu + Sunburst Alan Merceği + Collector Sepeti.
  */
 
-import { THEME_PRESETS, ACCENT_SWATCHES, applyThemeToDocument } from './themes.js';
+import { THEME_PRESETS, ACCENT_SWATCHES, applyThemeToDocument, bindSystemThemeWatcher } from './themes.js';
 import {studio} from './studio.js';
 import {
   loadCachesResetView,
@@ -17,6 +17,12 @@ import {
   loadStudioProjectsAiView,
   loadStudioPluginsView,
 } from './rev4.js';
+import {
+  loadPhotosAndVideosRev6View,
+  mountCrossDiskDuplicatesPanel,
+  mountStudioRev6Extras,
+  mountLocalAssistantPanel,
+} from './rev6.js';
 import { I18N } from './i18n.js';
 import { TR_EN, TR_EN_PATTERNS } from './i18n-en.js';
 
@@ -337,6 +343,7 @@ async function loadSmartCare(scan=false) {
     if (!root.isConnected) return;
     root.innerHTML = overview(stats,data,en,formatBytes);
     root.querySelector('[data-scan]').onclick = () => loadSmartCare(true);
+    mountLocalAssistantPanel(root, { api, en, escapeHtml });
   };
   if (scan) {
     renderLoading(root,en?'Scanning your Mac…':'Mac taranıyor…');
@@ -1917,8 +1924,29 @@ async function loadSettingsView() {
 
   root.innerHTML = `
     <div class="card" style="margin-bottom:16px;">
-      <h2 style="margin:0 0 6px 0;font-size:18px;">Renk Stüdyosu &amp; Tema Seçimi</h2>
-      <div style="color:var(--muted);font-size:13px;">6 tasarım temasından birini seçin veya kendi vurgu renklerinizi canlı olarak özelleştirin (otomatik kontrast korumalı).</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+        <div>
+          <h2 style="margin:0 0 4px 0;font-size:18px;">Renk Stüdyosu &amp; Tema Seçimi</h2>
+          <div style="color:var(--muted);font-size:13px;">Sistem temasını takip edin veya Açık/Koyu + vurgu rengini canlı önizlemeyle kalıcı olarak seçin.</div>
+        </div>
+        <div class="rev6-seg" role="radiogroup" aria-label="Görünüm Kipi">
+          <button type="button" class="rev6-seg-btn ${s.surfaceMode === 'system' ? 'active' : ''}" data-surface-mode="system">${s.language === 'en' ? 'System' : 'Sistem'}</button>
+          <button type="button" class="rev6-seg-btn ${s.surfaceMode === 'light' ? 'active' : ''}" data-surface-mode="light">${s.language === 'en' ? 'Light' : 'Açık'}</button>
+          <button type="button" class="rev6-seg-btn ${s.surfaceMode === 'dark' ? 'active' : ''}" data-surface-mode="dark">${s.language === 'en' ? 'Dark' : 'Koyu'}</button>
+        </div>
+      </div>
+
+      <div class="rev6-live-preview" id="r6-color-preview">
+        <div>
+          <div style="font-weight:700;font-size:14px;">${s.language === 'en' ? 'Live Theme Preview' : 'Canlı Tema Önizlemesi'}</div>
+          <div style="font-size:12px;color:var(--muted);">${s.language === 'en' ? 'Changes apply immediately and persist across restarts.' : 'Değişiklikler anında uygulanır ve açılışta korunur.'}</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <span class="rev4-badge rev4-badge-ok">${s.language === 'en' ? 'Active Accent' : 'Aktif Vurgu'}</span>
+          <button type="button" class="btn btn-sm btn-primary" tabindex="-1">${s.language === 'en' ? 'Primary Action' : 'Ana Eylem'}</button>
+        </div>
+      </div>
+
       <div class="theme-grid">
         ${Object.values(THEME_PRESETS).map((p) => `
           <button class="theme-card ${s.themePreset === p.id && !s.customColors.enabled ? 'selected' : ''}" data-preset="${p.id}">
@@ -1946,8 +1974,9 @@ async function loadSettingsView() {
       </div>
 
       <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;align-items:center;gap:16px;">
-        <label style="display:flex;align-items:center;gap:8px;font-weight:600;">
-          <input type="checkbox" id="chk-custom-colors" ${s.customColors.enabled ? 'checked' : ''} /> Özel Renkler Aktif
+        <label style="display:flex;align-items:center;gap:10px;font-weight:600;cursor:pointer;">
+          <span class="apple-switch"><input type="checkbox" id="chk-custom-colors" ${s.customColors.enabled ? 'checked' : ''} /><span class="apple-switch-track"></span></span>
+          <span>Özel Renkler Aktif</span>
         </label>
         <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;">Ana Vurgu <input type="color" id="col-accent1" value="${escapeHtml(s.customColors.accentPrimary)}" /></label>
         <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;">İkincil Vurgu <input type="color" id="col-accent2" value="${escapeHtml(s.customColors.accentSecondary)}" /></label>
@@ -1958,23 +1987,23 @@ async function loadSettingsView() {
     <div class="grid-2">
       <div class="card">
         <div class="card-title">Güvenlik, Dil ve Temizlik Kipi</div>
-        <div style="display:flex;flex-direction:column;gap:12px;margin-top:10px;">
-          <label style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="margin-top:6px;">
+          <div class="rev6-setting-row">
             <span>Arayüz Dili</span>
-            <select id="sel-lang" style="padding:6px 10px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
+            <select id="sel-lang" class="rev6-select">
               <option value="tr" ${s.language === 'tr' ? 'selected' : ''}>Türkçe</option>
               <option value="en" ${s.language === 'en' ? 'selected' : ''}>English</option>
             </select>
-          </label>
-          <label style="display:flex;justify-content:space-between;align-items:center;">
+          </div>
+          <div class="rev6-setting-row">
             <span>Silme Yöntemi</span>
-            <select disabled id="sel-delmode" style="padding:6px 10px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
+            <select disabled id="sel-delmode" class="rev6-select">
               <option value="trash" ${s.deleteMode === 'trash' ? 'selected' : ''}>Çöp Kutusuna Taşı (Önerilen)</option>
             </select>
-          </label>
-          <label style="display:flex;align-items:center;gap:8px;">
-            <input type="checkbox" id="chk-dryrun" ${s.dryRunMode ? 'checked' : ''} />
-            <span><strong>Simülasyon (Dry-Run) Modu</strong> — Test amaçlı hiçbir dosyayı silmez</span>
+          </div>
+          <label class="rev6-setting-row" style="cursor:pointer;">
+            <span><strong>Simülasyon (Dry-Run) Modu</strong><br/><small style="color:var(--muted);">Test amaçlı hiçbir dosyayı silmez</small></span>
+            <span class="apple-switch"><input type="checkbox" id="chk-dryrun" ${s.dryRunMode ? 'checked' : ''} /><span class="apple-switch-track"></span></span>
           </label>
         </div>
       </div>
@@ -2035,6 +2064,15 @@ async function loadSettingsView() {
         themePreset: card.dataset.preset,
         customColors: { enabled: false },
       });
+      applyThemeToDocument(state.settings);
+      loadSettingsView();
+    });
+  });
+
+  // Sistem / Açık / Koyu görünüm kipi (sistem temasını takip eder ve kalıcı kaydeder)
+  root.querySelectorAll('[data-surface-mode]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      state.settings = await api('POST /api/settings', { surfaceMode: btn.dataset.surfaceMode });
       applyThemeToDocument(state.settings);
       loadSettingsView();
     });
@@ -2338,7 +2376,7 @@ async function switchView(view) {
     renderLoadError,
   };
   switch (view) {
-    case 'photos': return inspectTools('photos');
+    case 'photos': return loadPhotosAndVideosRev6View(root, rev4Ctx);
     case 'smart': return loadSmartCare();
     case 'junk': return loadCategoryView('junk', 'Sistem & Uygulama Önbelleği', 'Tarayıcı, geliştirici ve uygulama önbellekleri (şifreler ve oturumlar korunur)');
     case 'creative': return loadCategoryView('creative', 'Adobe Önbelleği', 'Adobe Media Cache, Peak Files, After Effects, CapCut ve DaVinci önbellekleri (.prproj/.aep korunur)');
@@ -2351,14 +2389,14 @@ async function switchView(view) {
     case 'leftovers': return loadApps('leftovers');
     case 'spacelens': return loadSpaceLens();
     case 'rev4-ram': return loadStudioRamPerfView(root, rev4Ctx);
-    case 'rev4-disks': return loadStudioDisksRenderView(root, rev4Ctx);
+    case 'rev4-disks': return loadStudioDisksRenderView(root, rev4Ctx).then(() => mountStudioRev6Extras(root, rev4Ctx));
     case 'rev4-projects': return loadStudioProjectsAiView(root, rev4Ctx);
     case 'rev4-plugins': return loadStudioPluginsView(root, rev4Ctx);
     case 'studio': {
       return studio(root, { api, nativeBridge, escapeHtml, showToast, formatBytes, openConfirmModal }, false)
         .catch((err) => renderLoadError(root, err.message, () => switchView(view)));
     }
-    case 'large': return loadLargeAndDuplicates();
+    case 'large': return loadLargeAndDuplicates().then(() => mountCrossDiskDuplicatesPanel(root, rev4Ctx));
     case 'drives': return loadDrives();
     case 'settings': return loadSettingsView();
     default: return loadSmartCare();
@@ -2425,6 +2463,7 @@ async function boot() {
     document.getElementById('brand-version').textContent = `v${meta.version} · Build ${meta.build}`;
     document.getElementById('sidebar-platform-info').textContent = `${meta.platform.toUpperCase()} (${meta.arch}) · Yerel Çekirdek`;
     applyThemeToDocument(settings);
+    bindSystemThemeWatcher(() => state.settings);
     applyI18nLabels();
     await switchView('smart');
     // Madde 2: Açılışta otomatik güncelleme denetimi; yalnızca yeni sürüm varsa üst çubukta Güncelle görünür

@@ -67,7 +67,7 @@ export function sanitizeSettings(input = {}) {
     'minimal-paper',
   ]);
   if (allowedPresets.has(input.themePreset)) current.themePreset = input.themePreset;
-  if (input.surfaceMode === 'dark' || input.surfaceMode === 'light') {
+  if (input.surfaceMode === 'dark' || input.surfaceMode === 'light' || input.surfaceMode === 'system') {
     current.surfaceMode = input.surfaceMode;
   }
   if (input.customColors && typeof input.customColors === 'object') {

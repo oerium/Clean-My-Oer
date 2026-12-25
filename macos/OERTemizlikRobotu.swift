@@ -313,7 +313,11 @@ final class OERAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             env["OER_SHELL"] = "macos-native"
             if kMac25Isolated {
                 env["OER_MAC25_ISOLATED"] = "1"
-                #if MAC25_REV5
+                #if MAC25_REV6
+                let home = FileManager.default.homeDirectoryForCurrentUser.path
+                env["OER_CONFIG_DIR"] = "\(home)/Library/Application Support/CleanMyOER-Mac25-Rev6"
+                env["OER_LOG_DIR"] = "\(home)/Library/Logs/CleanMyOER-Mac25-Rev6"
+                #elseif MAC25_REV5
                 let home = FileManager.default.homeDirectoryForCurrentUser.path
                 env["OER_CONFIG_DIR"] = "\(home)/Library/Application Support/CleanMyOER-Mac25-Rev5"
                 env["OER_LOG_DIR"] = "\(home)/Library/Logs/CleanMyOER-Mac25-Rev5"

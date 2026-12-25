@@ -67,6 +67,18 @@ import {
   scanSpaceLens,
   scanLargeAndDuplicates,
 } from './scanners.mjs';
+import {
+  listAccessibleVolumes,
+  scanSimilarPhotosRev6,
+  getPhotoScanProgress,
+  cancelPhotoScan,
+  scanSimilarVideos,
+  scanCrossDiskDuplicates,
+  runSsdBenchmark,
+  prepareForEditing,
+  scanOldRenderCandidates,
+  getAssistantInsights,
+} from './rev6.mjs';
 import { cleanPaths, cleanAdobeCaches, cleanDuplicateSelection, checkGitHubUpdate, installGitHubUpdate } from './cleaner.mjs';
 import { safeMovePath } from './file-ops.mjs';
 
@@ -135,6 +147,7 @@ let lastActivityAt = Date.now();
 const NON_BUSY_ROUTES = new Set([
   'GET /api/busy', 'GET /api/meta', 'GET /api/stats', 'GET /api/settings', 'GET /api/logs', 'GET /api/update/check',
   'GET /api/rev4/ram/status', 'GET /api/rev4/kurgu/render-lock', 'GET /api/rev4/perf/latest', 'GET /api/rev4/trash/history',
+  'GET /api/rev6/volumes', 'GET /api/rev6/photos/progress', 'GET /api/rev6/assistant/insights',
 ]);
 
 export function getBusyState() {
@@ -306,6 +319,27 @@ async function dispatchApiInner(route, payload = {}, query = {}) {
       return getVerifiedTrashHistory();
     case 'POST /api/rev4/trash/restore':
       return restoreTrashItem(payload);
+    // Mac25 Rev6 API rotaları
+    case 'GET /api/rev6/volumes':
+      return listAccessibleVolumes(query);
+    case 'POST /api/rev6/photos/scan':
+      return scanSimilarPhotosRev6(payload);
+    case 'GET /api/rev6/photos/progress':
+      return getPhotoScanProgress(query.jobId || 'latest');
+    case 'POST /api/rev6/photos/cancel':
+      return cancelPhotoScan(payload.jobId || 'latest');
+    case 'POST /api/rev6/videos/scan':
+      return scanSimilarVideos(payload);
+    case 'POST /api/rev6/cross-disk-duplicates':
+      return scanCrossDiskDuplicates(payload);
+    case 'POST /api/rev6/ssd/benchmark':
+      return runSsdBenchmark(payload);
+    case 'POST /api/rev6/kurgu/prepare':
+      return prepareForEditing(payload);
+    case 'GET /api/rev6/assistant/insights':
+      return getAssistantInsights(query);
+    case 'POST /api/rev6/renders/scan':
+      return scanOldRenderCandidates(payload);
     default:
       throw Object.assign(new Error(`Bilinmeyen API rotası: ${route}`), { status: 404 });
   }

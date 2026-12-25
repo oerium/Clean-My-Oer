@@ -131,28 +131,62 @@ export function getContrastTextColor(hex) {
   return lum > 0.54 ? '#0B1117' : '#FFFFFF';
 }
 
+export function resolveEffectiveSurfaceMode(settings) {
+  const mode = settings?.surfaceMode;
+  if (mode === 'light' || mode === 'dark') return mode;
+  if (mode === 'system' && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  const preset = THEME_PRESETS[settings?.themePreset] || THEME_PRESETS['obsidian-emerald'];
+  return preset.mode || 'dark';
+}
+
+let systemThemeMedia = null;
+let systemThemeHandler = null;
+
+export function bindSystemThemeWatcher(getSettings, onApplied) {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+  if (systemThemeMedia && systemThemeHandler) {
+    systemThemeMedia.removeEventListener('change', systemThemeHandler);
+  }
+  systemThemeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+  systemThemeHandler = () => {
+    const cur = typeof getSettings === 'function' ? getSettings() : null;
+    if (cur?.surfaceMode === 'system') {
+      applyThemeToDocument(cur);
+      if (typeof onApplied === 'function') onApplied(resolveEffectiveSurfaceMode(cur));
+    }
+  };
+  systemThemeMedia.addEventListener('change', systemThemeHandler);
+}
+
 export function applyThemeToDocument(settings) {
   const preset = THEME_PRESETS[settings?.themePreset] || THEME_PRESETS['obsidian-emerald'];
+  const effectiveMode = resolveEffectiveSurfaceMode(settings);
+  const surfaceSource = preset.mode === effectiveMode
+    ? preset
+    : (effectiveMode === 'light' ? THEME_PRESETS['nordic-frost'] : THEME_PRESETS['obsidian-emerald']);
   const custom = settings?.customColors || {};
   const root = document.documentElement;
 
   const accent = custom.enabled && custom.accentPrimary ? custom.accentPrimary : preset.accent;
   const accent2 = custom.enabled && custom.accentSecondary ? custom.accentSecondary : preset.accent2;
-  const sidebar = custom.enabled && custom.sidebarTint ? custom.sidebarTint : preset.sidebar;
+  const sidebar = custom.enabled && custom.sidebarTint ? custom.sidebarTint : surfaceSource.sidebar;
 
-  root.dataset.themeMode = preset.mode;
-  root.style.setProperty('--bg', preset.bg);
-  root.style.setProperty('--surface', preset.surface);
-  root.style.setProperty('--surface-2', preset.surface2);
+  root.dataset.themeMode = effectiveMode;
+  root.dataset.surfacePreference = settings?.surfaceMode || effectiveMode;
+  root.style.setProperty('--bg', surfaceSource.bg);
+  root.style.setProperty('--surface', surfaceSource.surface);
+  root.style.setProperty('--surface-2', surfaceSource.surface2);
   root.style.setProperty('--sidebar', sidebar);
-  root.style.setProperty('--border', preset.border);
-  root.style.setProperty('--text', preset.text);
-  root.style.setProperty('--muted', preset.muted);
+  root.style.setProperty('--border', surfaceSource.border);
+  root.style.setProperty('--text', surfaceSource.text);
+  root.style.setProperty('--muted', surfaceSource.muted);
   root.style.setProperty('--accent', accent);
   root.style.setProperty('--accent-2', accent2);
   root.style.setProperty('--accent-contrast', getContrastTextColor(accent));
-  root.style.setProperty('--danger', preset.danger);
-  root.style.setProperty('--warn', preset.warn);
+  root.style.setProperty('--danger', surfaceSource.danger);
+  root.style.setProperty('--warn', surfaceSource.warn);
   // F-19: Özel yan menü rengi açık/koyu olsa da yan menü yazıları okunur kalır
   const sidebarText = getContrastTextColor(sidebar);
   root.style.setProperty('--sidebar-text', sidebarText);
